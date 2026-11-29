@@ -10,6 +10,7 @@ from .payment import (
     PaymentTraceEvent,
 )
 from .payroll import PayrollGroup, PayrollLink
+from .escrow import EscrowAgreement, EscrowEvent
 from .whatsapp import (
     WhatsAppAuthChallenge,
     WhatsAppLink,

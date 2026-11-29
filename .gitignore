@@ -3,3 +3,9 @@
 **/.playwright-cli/
 **/playwright-report/
 **/test-results/
+
+# Anchor / Solana
+target/
+.anchor/
+test-ledger/
+**/*.rs.bk

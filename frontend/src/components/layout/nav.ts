@@ -1,4 +1,4 @@
-import { ArrowsLeftRight, GearSix, Receipt, ShieldCheck, SquaresFour, UsersThree, type Icon } from '@phosphor-icons/react'
+import { ArrowsLeftRight, GearSix, LockKey, Receipt, ShieldCheck, SquaresFour, UsersThree, type Icon } from '@phosphor-icons/react'
 
 export interface NavItem {
   to: string
@@ -12,6 +12,7 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/payments', label: 'Payments', icon: ArrowsLeftRight },
   { to: '/transactions', label: 'Transactions', icon: Receipt },
   { to: '/payroll', label: 'Payroll', icon: UsersThree },
+  { to: '/escrow', label: 'Escrow', icon: LockKey },
   { to: '/admin', label: 'Admin', icon: ShieldCheck, adminOnly: true },
   { to: '/settings', label: 'Settings', icon: GearSix },
 ]

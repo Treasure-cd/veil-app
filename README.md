@@ -307,9 +307,7 @@ Feature availability may change as development progresses.
 
 ## Built With
 
-Veil is being developed for the **Cleva × Tether Future of Payments Hackathon — UNIUYO Edition**.
-
-The project explores how blockchain infrastructure can simplify everyday financial workflows for vendors and small businesses, without making them give up their financial privacy.
+Veil is an independent project exploring how blockchain infrastructure can simplify everyday financial workflows for vendors and small businesses, without making them give up their financial privacy.
 
 ---
 

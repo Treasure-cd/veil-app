@@ -1,5 +1,7 @@
 # Optional Solana Escrow Feature Design
 
+> **Implementation:** see [escrow-implementation.md](./escrow-implementation.md) for the program, API, UI, configuration, and test coverage added in this branch.
+
 ## Purpose
 
 Veil currently supports direct payment links, fiat settlement, private payments, and payroll workflows. Those existing flows should continue to work exactly as they do today.

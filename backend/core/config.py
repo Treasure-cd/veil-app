@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     USDC_MINT: str = Field(default="")
     USDT_MINT: str = Field(default="", validation_alias=AliasChoices("USDT_MINT", "SOLANA_USDT_MINT"))
     SOL_MINT: str = Field(default=NATIVE_SOL_MINT)
+    ESCROW_PROGRAM_ID: str | None = Field(default=None)
 
     @model_validator(mode="after")
     def _resolve_solana_network_defaults(self) -> "Settings":

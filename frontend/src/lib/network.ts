@@ -28,6 +28,7 @@ const DEFAULT_RPC_URLS: Record<Network, string> = {
 
 export const USDC_MINT = process.env.SOLANA_USDC_MINT || USDC_MINTS[NETWORK]
 export const SOLANA_RPC_URL = process.env.SOLANA_RPC_URL || DEFAULT_RPC_URLS[NETWORK]
+export const ESCROW_PROGRAM_ID = process.env.ESCROW_PROGRAM_ID?.trim() || ''
 export const SOLANA_WS_URL =
   process.env.SOLANA_WS_URL ||
   SOLANA_RPC_URL.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:')

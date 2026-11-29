@@ -4,6 +4,7 @@ import Dashboard from './pages/Dashboard'
 import Payments from './pages/Payments'
 import Transactions from './pages/Transactions'
 import Payroll from './pages/Payroll'
+import Escrow from './pages/Escrow'
 import Settings from './pages/Settings'
 import Admin from './pages/Admin'
 import Checkout from './pages/Checkout'
@@ -22,6 +23,7 @@ function App() {
             <Route path="/payments" element={<Payments />} />
             <Route path="/transactions" element={<Transactions />} />
             <Route path="/payroll" element={<Payroll />} />
+            <Route path="/escrow" element={<Escrow />} />
             <Route path="/admin" element={<Admin />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/pay/:id" element={<Checkout />} />

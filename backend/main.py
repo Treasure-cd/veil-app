@@ -14,7 +14,19 @@ from sqlalchemy import text
 from core.config import settings
 from app import models
 from core.session import engine
-from app.routers import webhook, auth, payments, payroll, dashboard, rates, whatsapp, whatsapp_accounts, admin, settings as settings_router
+from app.routers import (
+    webhook,
+    auth,
+    payments,
+    payroll,
+    dashboard,
+    rates,
+    whatsapp,
+    whatsapp_accounts,
+    admin,
+    escrow,
+    settings as settings_router,
+)
 from app.services.trace import SEED_ADMIN_ADDRESSES
 
 
@@ -197,6 +209,7 @@ app.include_router(webhook.router, prefix="/v1")
 app.include_router(auth.router, prefix="/v1")
 app.include_router(payments.router, prefix="/v1")
 app.include_router(payroll.router, prefix="/v1")
+app.include_router(escrow.router, prefix="/v1")
 app.include_router(dashboard.router, prefix="/v1")
 app.include_router(rates.router, prefix="/v1")
 app.include_router(whatsapp.router, prefix="/v1")
