@@ -706,6 +706,55 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         gemini_parse.assert_not_awaited()
 
+    async def test_link_records_regex_parse(self) -> None:
+        payload = self._payload("5000 for lunch", "wamid-parse-record-regex")
+        intent = self._payment_intent(receive_mode="public", allow_fiat_checkout=True)
+
+        with (
+            patch.object(settings, "WHATSAPP_APP_SECRET", APP_SECRET),
+            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock()),
+            patch("app.routers.whatsapp.create_payment_intent", new=AsyncMock(return_value=intent)),
+            patch("app.routers.whatsapp.record_whatsapp_parse", new=AsyncMock()) as record,
+        ):
+            response = self._post_signed_payload(payload)
+
+        self.assertEqual(response.status_code, 200)
+        record.assert_awaited_once()
+        self.assertEqual(record.await_args.kwargs["parsed_by"], "regex")
+        self.assertEqual(record.await_args.kwargs["message"], "5000 for lunch")
+        self.assertIs(record.await_args.kwargs["intent"], intent)
+
+    async def test_link_records_gemini_parse(self) -> None:
+        payload = self._payload("abeg bill Chidi fifteen thousand naira", "wamid-parse-record-gemini")
+        intent = self._payment_intent(receive_mode="public", allow_fiat_checkout=True)
+
+        with (
+            patch.object(settings, "WHATSAPP_APP_SECRET", APP_SECRET),
+            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock()),
+            patch(
+                "app.routers.whatsapp.parse_message_with_gemini",
+                new=AsyncMock(
+                    return_value={
+                        "intent": "create_link",
+                        "code": None,
+                        "amount_ngn": Decimal("15000"),
+                        "memo": "Chidi",
+                        "amount_error": None,
+                        "receive_mode": None,
+                        "crypto_only": False,
+                    }
+                ),
+            ),
+            patch("app.routers.whatsapp.create_payment_intent", new=AsyncMock(return_value=intent)),
+            patch("app.routers.whatsapp.record_whatsapp_parse", new=AsyncMock()) as record,
+        ):
+            response = self._post_signed_payload(payload)
+
+        self.assertEqual(response.status_code, 200)
+        record.assert_awaited_once()
+        self.assertEqual(record.await_args.kwargs["parsed_by"], "gemini")
+        self.assertEqual(record.await_args.kwargs["parsed"]["amount_ngn"], Decimal("15000"))
+
     async def test_fallback_message_uses_gemini_to_create_checkout_link(self) -> None:
         payload = self._payload(
             "abeg bill Chidi fifteen thousand naira for sneakers private crypto only",

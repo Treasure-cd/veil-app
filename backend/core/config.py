@@ -106,6 +106,9 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("GEMINI_API_KEY", "GEMINI_APIKEY"),
     )
     GEMINI_MODEL: str = Field(default="gemini-3.5-flash-lite")
+    # Optional: anchor the sha-256 of each WhatsApp parse record through Nirium
+    # Audit Trail (only the hash leaves Veil). Unset = off.
+    NIRIUM_AUDIT_URL: str | None = Field(default=None)
 
     @field_validator("WHATSAPP_PAYMENT_METHODS", mode="before")
     @classmethod

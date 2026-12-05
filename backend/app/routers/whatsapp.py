@@ -17,6 +17,7 @@ from sqlmodel import select
 from app.models.payment import MerchantBankAccount, PaymentIntent, SettlementTarget
 from app.models.user import User
 from app.models.whatsapp import WhatsAppLink, WhatsAppMessage, WhatsAppSession
+from app.services.parse_record import record_whatsapp_parse
 from app.services.payment_intents import create_payment_intent
 from app.services.phone_numbers import normalize_phone_number
 from app.services.rates import get_rates
@@ -201,6 +202,7 @@ async def _build_inbound_reply(
             return None
 
         parsed = parse_message(body)
+        parsed_by = "regex"
 
         if parsed["intent"] == "link_code":
             result, display_name = await consume_link_code(
@@ -283,6 +285,7 @@ async def _build_inbound_reply(
                     awaiting_amount=awaiting_amount,
                 )
                 if ai_parsed["intent"] != "fallback" or parsed["intent"] == "fallback":
+                    parsed_by = "gemini"
                     parsed = {
                         **ai_parsed,
                         "receive_mode": ai_parsed["receive_mode"] or parsed["receive_mode"],
@@ -385,6 +388,17 @@ async def _build_inbound_reply(
         if session:
             await db.delete(session)
             await db.commit()
+
+        # How this message became this link: message hash, parser, parsed fields
+        # and rate, as a trace event on the intent (see services/parse_record.py).
+        await record_whatsapp_parse(
+            db,
+            intent=intent,
+            message=body,
+            parsed=parsed,
+            parsed_by=parsed_by,
+            model=settings.GEMINI_MODEL,
+        )
 
         token, token_amount = _token_details(intent)
         checkout_url = f"{settings.FRONTEND_URL.rstrip('/')}/pay/{intent.id}"
