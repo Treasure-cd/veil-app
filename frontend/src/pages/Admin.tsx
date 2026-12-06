@@ -28,6 +28,7 @@ import {
   retryAdminPayout,
   revokeAdmin,
   verifySignatureRecovery,
+  type AdminDecisionRecord,
   type AdminFlowDetail,
   type AdminFlowSummary,
   type AdminOverview,
@@ -64,6 +65,102 @@ const TRACE_BADGE: Record<string, string> = {
   warn: 'bg-amber-500',
   error: 'bg-red-500',
   info: 'bg-primary/60',
+}
+
+const DECISION_BADGE: Record<string, { label: string; className: string }> = {
+  valid: {
+    label: 'Signature valid',
+    className: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300',
+  },
+  invalid: {
+    label: 'Signature invalid',
+    className: 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-300',
+  },
+  unknown_key: {
+    label: 'Unknown signing key',
+    className: 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300',
+  },
+}
+
+function DecisionRecordPanel({ record, token }: { record: AdminDecisionRecord; token: string }) {
+  const badge = DECISION_BADGE[record.signatureStatus] ?? {
+    label: record.signatureStatus,
+    className: 'bg-foreground/10 text-foreground/70',
+  }
+  const parsed = record.parsed ?? {}
+  return (
+    <div className="space-y-2.5 rounded-card border border-primary/15 bg-background/60 p-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs font-semibold text-primary">WhatsApp provenance</p>
+        <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${badge.className}`}>
+          {badge.label}
+        </span>
+      </div>
+
+      <div className="grid gap-1.5 text-xs">
+        <div className="flex flex-wrap justify-between gap-2">
+          <span className="text-foreground/50">Parser</span>
+          <span className="font-mono text-foreground">
+            {record.parserSource}
+            {record.parserModel ? ` · ${record.parserModel}` : ''}
+          </span>
+        </div>
+        <div className="flex flex-wrap justify-between gap-2">
+          <span className="text-foreground/50">Parsed amount</span>
+          <span className="font-medium text-foreground">{formatNgn(parsed.amountNgn)}</span>
+        </div>
+        <div className="flex flex-wrap justify-between gap-2">
+          <span className="text-foreground/50">Memo</span>
+          <span className="font-medium text-foreground">{parsed.memo || '—'}</span>
+        </div>
+        <div className="flex flex-wrap justify-between gap-2">
+          <span className="text-foreground/50">Receive mode</span>
+          <span className="text-foreground">
+            {parsed.receiveMode || '—'}
+            {parsed.cryptoOnly ? ' · USDC only' : ''}
+          </span>
+        </div>
+        <div className="flex flex-wrap justify-between gap-2">
+          <span className="text-foreground/50">Rate used</span>
+          <span className="text-foreground">
+            {record.rateNgnPerToken ? `${formatNgn(record.rateNgnPerToken)} / ${token}` : '—'}
+          </span>
+        </div>
+        <div className="flex flex-wrap justify-between gap-2">
+          <span className="text-foreground/50">Recorded</span>
+          <span className="text-foreground">{formatDateTime(record.createdAt)}</span>
+        </div>
+        <div className="flex flex-wrap justify-between gap-2">
+          <span className="text-foreground/50">Signing key</span>
+          <span className="font-mono text-foreground" title={record.signingKeyId}>
+            {truncateAddress(record.signingKeyId, 6)}
+          </span>
+        </div>
+      </div>
+
+      {parsed.amountError && (
+        <p className="rounded-card bg-red-50 p-2 text-xs leading-relaxed text-red-700 dark:bg-red-950/30 dark:text-red-300">
+          Parser warning: {parsed.amountError}
+        </p>
+      )}
+
+      <div>
+        <p className="mb-1 text-[11px] font-medium uppercase tracking-wider text-foreground/45">Message</p>
+        {record.messageTextStored && record.messageText ? (
+          <p className="whitespace-pre-wrap break-words rounded-card bg-surface p-2.5 text-xs leading-relaxed text-foreground/80">
+            {record.messageText}
+          </p>
+        ) : (
+          <p className="text-xs text-foreground/45">Not stored — hash only</p>
+        )}
+      </div>
+
+      <div>
+        <p className="mb-1 text-[11px] font-medium uppercase tracking-wider text-foreground/45">Message SHA-256</p>
+        <p className="break-all font-mono text-[11px] leading-relaxed text-foreground/60">{record.messageSha256}</p>
+      </div>
+    </div>
+  )
 }
 
 function formatDateTime(value: string | null) {
@@ -648,6 +745,11 @@ export function Admin() {
                     </div>
                   )}
                 </div>
+
+                {/* WhatsApp-signed decision provenance */}
+                {detail.decisionRecord && (
+                  <DecisionRecordPanel record={detail.decisionRecord} token={detail.token} />
+                )}
 
                 {/* On-chain signature inspection / recovery */}
                 <div className="space-y-3 rounded-card border border-primary/15 bg-background/60 p-3.5">

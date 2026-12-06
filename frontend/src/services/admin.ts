@@ -73,7 +73,31 @@ export interface AdminFlowSummary {
   expiresAt: string | null
 }
 
+export interface AdminDecisionRecord {
+  id: string
+  paymentIntentId: string
+  messageSha256: string
+  messageTextStored: boolean
+  messageText: string | null
+  parserSource: string
+  parserModel: string | null
+  parsed: {
+    intent?: string | null
+    amountNgn?: string | null
+    memo?: string | null
+    receiveMode?: string | null
+    cryptoOnly?: boolean
+    amountError?: string | null
+  }
+  rateNgnPerToken: string | null
+  signature: string
+  signingKeyId: string
+  signatureStatus: 'valid' | 'invalid' | 'unknown_key' | string
+  createdAt: string | null
+}
+
 export interface AdminFlowDetail extends AdminFlowSummary {
+  decisionRecord: AdminDecisionRecord | null
   checkouts: FiatPayment[]
   payouts: FiatPayment[]
   pajOrders: PajOfframpOrder[]
