@@ -1,4 +1,7 @@
+import os
 import unittest
+from unittest.mock import patch
+
 from pydantic import ValidationError
 
 from core.config import (
@@ -19,8 +22,29 @@ BASE_SECRETS = {
     "FOSSAPAY_WEBHOOK_SECRET": "whsec_test_secret",
 }
 
+# core.config loads backend/.env into os.environ at import time. Tests that
+# assert fallback defaults must clear those values first, otherwise a
+# developer's local RPC/mint settings silently change the result.
+_SETTINGS_ENV_KEYS = (
+    "SOLANA_NETWORK",
+    "SOLANA_RPC_URL",
+    "USDC_MINT",
+    "USDT_MINT",
+    "SOLANA_USDT_MINT",
+    "SOL_MINT",
+    "WHATSAPP_PAYMENT_METHODS",
+    "WHATSAPP_PRIVATE_PAYMENTS",
+)
+
 
 class SettingsNetworkTests(unittest.TestCase):
+    def setUp(self) -> None:
+        env_patch = patch.dict(os.environ, {}, clear=False)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        for key in _SETTINGS_ENV_KEYS:
+            os.environ.pop(key, None)
+
     def test_defaults_to_mainnet_when_network_omitted(self) -> None:
         cfg = Settings(_env_file=None, **BASE_SECRETS)
         self.assertEqual(cfg.SOLANA_NETWORK, "mainnet-beta")

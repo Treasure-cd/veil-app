@@ -16,6 +16,7 @@ os.environ.setdefault("FOSSAPAY_WEBHOOK_SECRET", "whsec_test_secret")
 
 import jwt
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from solders.pubkey import Pubkey
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel, select
@@ -24,6 +25,7 @@ import app.models  # noqa: F401
 from app.models.payment import MerchantBankAccount, PaymentIntent
 from app.models.user import User
 from app.models.whatsapp import WhatsAppAuthChallenge, WhatsAppLink
+from app.routers.payments import CreatePaymentIntentRequest, UpdatePaymentIntentRequest
 from app.services.whatsapp_linking import _graph_phone_cache
 from core.config import settings
 from core.session import get_session
@@ -321,6 +323,27 @@ class WhatsAppAuthAndFiatTests(unittest.IsolatedAsyncioTestCase):
             headers={"Authorization": f"Bearer {token}"},
         )
         self.assertEqual(crypto_res.status_code, 422)
+
+    def test_intent_request_validation_lives_on_the_right_models(self) -> None:
+        # Update requests only carry amount/memo and must not touch recipient fields.
+        update = UpdatePaymentIntentRequest(memo="updated memo")
+        self.assertEqual(update.memo, "updated memo")
+        with self.assertRaises(ValidationError):
+            UpdatePaymentIntentRequest(amount_ngn="0")
+
+        base = {
+            "merchantRef": "INV-VALIDATION-1",
+            "token": "USDC",
+            "amount_ngn": "5000",
+            "recipientAddress": "whatsapp:placeholder",
+            "receiveMode": "public",
+            "includeFiatCheckout": False,
+        }
+        with self.assertRaises(ValidationError):
+            CreatePaymentIntentRequest(**base, settlementTarget="crypto")
+
+        fiat = CreatePaymentIntentRequest(**base, settlementTarget="fiat")
+        self.assertEqual(fiat.settlementTarget, "fiat")
 
 
 if __name__ == "__main__":

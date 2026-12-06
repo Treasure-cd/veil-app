@@ -21,6 +21,7 @@ from app.services.payment_intents import create_payment_intent
 from app.services.phone_numbers import normalize_phone_number
 from app.services.rates import get_rates
 from app.services.whatsapp_ai_parser import parse_message_with_gemini
+from app.services.whatsapp_decision import record_whatsapp_decision
 from app.services.whatsapp_linking import (
     consume_link_code,
     create_setup_token,
@@ -201,6 +202,8 @@ async def _build_inbound_reply(
             return None
 
         parsed = parse_message(body)
+        parser_source = "regex"
+        parser_model: str | None = None
 
         if parsed["intent"] == "link_code":
             result, display_name = await consume_link_code(
@@ -272,6 +275,8 @@ async def _build_inbound_reply(
                 prefixed = parse_message(f"link {body}")
                 if prefixed["amount_ngn"] is not None or prefixed["amount_error"] is not None:
                     parsed = prefixed
+                    parser_source = "regex"
+                    parser_model = None
             still_missing_amount = parsed["intent"] == "fallback" or (
                 parsed["intent"] == "create_link"
                 and parsed["amount_ngn"] is None
@@ -289,6 +294,10 @@ async def _build_inbound_reply(
                         "crypto_only": ai_parsed["crypto_only"] or parsed["crypto_only"],
                         "memo": ai_parsed["memo"] or (None if parsed["intent"] == "fallback" else parsed["memo"]),
                     }
+                    parser_source = "gemini"
+                    parser_model = (
+                        settings.GEMINI_MODEL or "gemini-3.5-flash-lite"
+                    ).strip() or None
 
         if parsed["intent"] == "menu":
             return MENU
@@ -385,6 +394,15 @@ async def _build_inbound_reply(
         if session:
             await db.delete(session)
             await db.commit()
+
+        await record_whatsapp_decision(
+            db,
+            intent=intent,
+            message_text=body,
+            parsed=parsed,
+            parser_source=parser_source,
+            parser_model=parser_model,
+        )
 
         token, token_amount = _token_details(intent)
         checkout_url = f"{settings.FRONTEND_URL.rstrip('/')}/pay/{intent.id}"

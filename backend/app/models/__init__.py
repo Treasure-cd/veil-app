@@ -13,6 +13,7 @@ from .payroll import PayrollGroup, PayrollLink
 from .escrow import EscrowAgreement, EscrowEvent
 from .whatsapp import (
     WhatsAppAuthChallenge,
+    WhatsAppDecisionRecord,
     WhatsAppLink,
     WhatsAppLinkCode,
     WhatsAppMessage,

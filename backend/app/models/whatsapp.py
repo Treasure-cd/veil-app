@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import Column, DateTime, String, Text
 from sqlmodel import Field, SQLModel
@@ -65,3 +65,26 @@ class WhatsAppAuthChallenge(SQLModel, table=True):
     expires_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
     verified_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
     consumed_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+
+
+class WhatsAppDecisionRecord(SQLModel, table=True):
+    """Signed provenance for a payment link created from a WhatsApp message."""
+
+    __tablename__ = "whatsapp_decision_records"
+
+    id: UUID = Field(primary_key=True, default_factory=uuid4)
+    payment_intent_id: UUID = Field(
+        ..., foreign_key="payment_intents.id", unique=True, index=True
+    )
+    message_sha256: str = Field(..., max_length=64, index=True)
+    message_text: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    parser_source: str = Field(..., max_length=32)
+    parser_model: str | None = Field(default=None, max_length=120)
+    parsed_json: str = Field(sa_column=Column(Text, nullable=False))
+    rate_ngn_per_token: str | None = Field(default=None)
+    signature: str = Field(..., max_length=128)
+    signing_key_id: str = Field(..., max_length=64, index=True)
+    canonical_json: str = Field(sa_column=Column(Text, nullable=False))
+    created_at: datetime = Field(
+        default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False)
+    )

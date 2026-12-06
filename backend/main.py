@@ -117,6 +117,36 @@ async def _ensure_postgres_schema() -> None:
         )
         await conn.execute(
             text(
+                "CREATE TABLE IF NOT EXISTS whatsapp_decision_records ("
+                "id UUID PRIMARY KEY, "
+                "payment_intent_id UUID NOT NULL REFERENCES payment_intents(id), "
+                "message_sha256 VARCHAR(64) NOT NULL, "
+                "message_text TEXT, "
+                "parser_source VARCHAR(32) NOT NULL, "
+                "parser_model VARCHAR(120), "
+                "parsed_json TEXT NOT NULL, "
+                "rate_ngn_per_token VARCHAR, "
+                "signature VARCHAR(128) NOT NULL, "
+                "signing_key_id VARCHAR(64) NOT NULL, "
+                "canonical_json TEXT NOT NULL, "
+                "created_at TIMESTAMPTZ NOT NULL)"
+            )
+        )
+        await conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_whatsapp_decision_records_payment_intent_id "
+                "ON whatsapp_decision_records (payment_intent_id)"
+            )
+        )
+        for idx_col in ("message_sha256", "signing_key_id"):
+            await conn.execute(
+                text(
+                    f"CREATE INDEX IF NOT EXISTS ix_whatsapp_decision_records_{idx_col} "
+                    f"ON whatsapp_decision_records ({idx_col})"
+                )
+            )
+        await conn.execute(
+            text(
                 "CREATE TABLE IF NOT EXISTS payment_trace_events ("
                 "id UUID PRIMARY KEY, "
                 "payment_intent_id UUID REFERENCES payment_intents(id), "

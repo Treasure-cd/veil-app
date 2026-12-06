@@ -66,18 +66,6 @@ class CreatePaymentIntentRequest(BaseModel):
     includeFiatCheckout: bool = False
     feeBearer: Literal["customer", "merchant"] = "customer"
 
-
-class UpdatePaymentIntentRequest(BaseModel):
-    amount_ngn: Optional[Decimal] = Field(default=None, validation_alias=AliasChoices("amount_ngn", "amountNgn"))
-    memo: Optional[str] = None
-
-    @field_validator("amount_ngn")
-    @classmethod
-    def validate_amount(cls, value: Decimal | None):
-        if value is not None and (not value.is_finite() or value <= 0):
-            raise ValueError("amount_ngn must be a positive number")
-        return value
-
     @model_validator(mode="after")
     def validate_recipient(self):
         # Fiat-settled intents are routed to the linked bank account's Paj
@@ -90,12 +78,18 @@ class UpdatePaymentIntentRequest(BaseModel):
                 raise ValueError("Invalid Solana address") from exc
         return self
 
+
+class UpdatePaymentIntentRequest(BaseModel):
+    amount_ngn: Optional[Decimal] = Field(default=None, validation_alias=AliasChoices("amount_ngn", "amountNgn"))
+    memo: Optional[str] = None
+
     @field_validator("amount_ngn")
     @classmethod
-    def validate_amount(cls, v: Decimal):
-        if not v.is_finite() or v <= 0:
+    def validate_amount(cls, value: Decimal | None):
+        if value is not None and (not value.is_finite() or value <= 0):
             raise ValueError("amount_ngn must be a positive number")
-        return v
+        return value
+
 
 class ConfirmFundRequest(BaseModel):
     signature: str = Field(min_length=64, max_length=100)

@@ -39,6 +39,9 @@ Configure these variables in the FastAPI Cloud app settings before deployment:
 - `WHATSAPP_BUSINESS_PHONE_NUMBER`: the WhatsApp business number in international format, used to create `wa.me` links for account linking.
 - `WHATSAPP_PAYMENT_METHODS`: `usdc,fossapay` (default) or `usdc`. FossaPay bank transfer requires a whole-naira amount.
 - `WHATSAPP_PRIVATE_PAYMENTS`: defaults to `false`; set to `true` for private USDC checkout links. Private links cannot also offer FossaPay.
+- `WHATSAPP_DECISION_RECORDS_ENABLED`: defaults to `false`. When enabled, each link created from WhatsApp gets a signed provenance record (message hash, parser, parsed fields, and rate) that admins can inspect on the flow detail. No external service or chain is involved.
+- `WHATSAPP_DECISION_RECORDS_STORE_TEXT`: defaults to `false`, so only the message hash is retained. Set to `true` to also store the original message text.
+- `WHATSAPP_DECISION_RECORD_KEY`: optional base64 or 64-character hex Ed25519 seed used to sign decision records. If omitted, a stable key is derived from `JWT_SECRET`; set a dedicated key in production.
 
 ### Meta WhatsApp Cloud API webhook
 

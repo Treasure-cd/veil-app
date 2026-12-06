@@ -25,6 +25,7 @@ from app.models.payment import (
 )
 from app.models.payroll import PayrollGroup
 from app.models.user import User
+from app.models.whatsapp import WhatsAppDecisionRecord
 from app.routers.dependencies import get_current_admin
 from app.routers.payments import (
     _reconcile_intent_all_rails,
@@ -41,6 +42,7 @@ from app.services.trace import (
     compute_flow_assessment,
     record_trace_event,
 )
+from app.services.whatsapp_decision import format_decision_record
 from app.services.whatsapp_notifications import notify_merchant_payment_received
 from core.config import settings
 from core.session import get_session
@@ -304,6 +306,13 @@ async def _build_flow_detail(db: AsyncSession, intent: PaymentIntent) -> dict[st
             .order_by(PaymentTraceEvent.created_at.desc())
         )
     ).scalars().all()
+    decision_record = (
+        await db.execute(
+            select(WhatsAppDecisionRecord).where(
+                WhatsAppDecisionRecord.payment_intent_id == intent.id
+            )
+        )
+    ).scalars().first()
 
     refs = [r.reference for r in fiat_rows if r.reference]
     webhook_events = (
@@ -336,6 +345,9 @@ async def _build_flow_detail(db: AsyncSession, intent: PaymentIntent) -> dict[st
         for w in webhook_events
     ]
     summary["traces"] = [_format_trace_event(t) for t in traces]
+    summary["decisionRecord"] = (
+        format_decision_record(decision_record) if decision_record else None
+    )
     return summary
 
 
