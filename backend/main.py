@@ -25,6 +25,7 @@ from app.routers import (
     whatsapp_accounts,
     admin,
     escrow,
+    sites,
     settings as settings_router,
 )
 from app.services.trace import SEED_ADMIN_ADDRESSES
@@ -245,6 +246,7 @@ app.include_router(rates.router, prefix="/v1")
 app.include_router(whatsapp.router, prefix="/v1")
 app.include_router(whatsapp_accounts.router, prefix="/v1")
 app.include_router(admin.router, prefix="/v1")
+app.include_router(sites.router, prefix="/v1")
 app.include_router(settings_router.router, prefix="/v1")
 
 @app.get("/")
