@@ -6,7 +6,7 @@ from sqlmodel import select
 
 from app.models.payment import PaymentIntent
 from app.models.whatsapp import WhatsAppLink
-from app.services.whatsapp_client import format_ngn, send_whatsapp
+from app.services.whatsapp_client import format_ngn, send_whatsapp, template_message
 from core.config import settings
 
 
@@ -36,7 +36,18 @@ async def notify_merchant_payment_received(
             lines.append(f"Reference: {reference}")
         lines.append(f"View payments: {settings.FRONTEND_URL.rstrip('/')}/payments")
 
-        await send_whatsapp(link.phone_e164, "\n".join(lines))
+        body = "\n".join(lines)
+        template_name = (settings.WHATSAPP_PAYMENT_RECEIVED_TEMPLATE or "").strip()
+        if template_name:
+            await send_whatsapp(
+                link.phone_e164,
+                message=template_message(
+                    template_name,
+                    parameters=[format_ngn(intent.amount_ngn), reference or "Payment"],
+                ),
+            )
+        else:
+            await send_whatsapp(link.phone_e164, body)
     except Exception:
         logger.exception(
             "Failed to send WhatsApp payment alert for intent {}", intent.id

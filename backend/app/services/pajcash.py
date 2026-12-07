@@ -11,13 +11,16 @@ import aiohttp
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
+from app.models.admin import PajWebhookEvent
 from app.models.payment import (
     MerchantBankAccount,
     PajOfframpOrder,
     PajOrderStatus,
     utc_now,
 )
+from app.services.trace import record_provider_api_log, record_trace_event
 from core.config import settings
+from core.request_context import get_request_id
 
 PAJ_SOLANA_TOKENS: dict[str, dict[str, Any]] = {
     "USDC": {
@@ -127,6 +130,52 @@ def _apply_offramp_data(order: PajOfframpOrder, data: Mapping[str, Any]) -> None
     order.updated_at = utc_now()
 
 
+async def record_paj_webhook_event(
+    db: AsyncSession,
+    *,
+    raw_body: bytes,
+    headers: Mapping[str, str],
+    signature_valid: bool,
+    matched_order: PajOfframpOrder | None = None,
+    payload: Mapping[str, Any] | None = None,
+    error_reason: str | None = None,
+    commit: bool = True,
+) -> PajWebhookEvent:
+    """Persist every Paj Cash webhook hit (valid, invalid, or unmatched) for admin tracing."""
+    header_ts = None
+    for key, value in headers.items():
+        if key.lower() == "x-paj-timestamp":
+            header_ts = str(value or "")[:32]
+            break
+
+    sanitized_payload = None
+    if payload is not None:
+        try:
+            sanitized_payload = json.dumps(payload, default=str)[:4000]
+        except Exception:
+            sanitized_payload = None
+    elif raw_body:
+        sanitized_payload = raw_body.decode("utf-8", errors="replace")[:4000]
+
+    event = PajWebhookEvent(
+        paj_order_id=str(payload.get("id")) if (payload and payload.get("id")) else None,
+        local_order_id=matched_order.id if matched_order else None,
+        status_reported=str(payload.get("status"))[:32] if (payload and payload.get("status")) else None,
+        tx_signature=str(payload.get("signature"))[:128] if (payload and payload.get("signature")) else None,
+        signature_valid=signature_valid,
+        matched=matched_order is not None,
+        header_timestamp=header_ts,
+        payload_json=sanitized_payload,
+        error_reason=error_reason[:255] if error_reason else None,
+        request_id=get_request_id(),
+    )
+    db.add(event)
+    if commit:
+        await db.commit()
+        await db.refresh(event)
+    return event
+
+
 class PajCashService:
     """Async client and persistence layer for Paj Cash bank accounts and offramps."""
 
@@ -151,6 +200,10 @@ class PajCashService:
         json_body: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         retry_on_network_error: bool = False,
+        db: AsyncSession | None = None,
+        payment_intent_id: UUID | None = None,
+        paj_order_id: UUID | None = None,
+        bank_account_id: UUID | None = None,
     ) -> Any:
         if not self.api_key:
             raise PajCashError("PAJCASH_APIKEY is not configured", status_code=503)
@@ -161,6 +214,7 @@ class PajCashService:
         }
         url = f"{self.base_url}{path}"
         attempts = 2 if retry_on_network_error else 1
+        started = time.monotonic()
 
         async def _execute(client: aiohttp.ClientSession) -> Any:
             last_exc: Exception | None = None
@@ -180,6 +234,7 @@ class PajCashService:
                         except json.JSONDecodeError:
                             parsed = {"message": text}
 
+                        latency_ms = int((time.monotonic() - started) * 1000)
                         if response.status >= 400:
                             msg = (
                                 parsed.get("message")
@@ -190,16 +245,55 @@ class PajCashService:
                                 if isinstance(parsed, dict)
                                 else None
                             ) or f"Paj Cash request failed with status {response.status}"
+                            await record_provider_api_log(
+                                db,
+                                provider="pajcash",
+                                method=method,
+                                path=path,
+                                http_status=response.status,
+                                latency_ms=latency_ms,
+                                success=False,
+                                error_message=str(msg),
+                                payment_intent_id=payment_intent_id,
+                                paj_order_id=paj_order_id,
+                                bank_account_id=bank_account_id,
+                            )
                             raise PajCashError(
                                 str(msg),
                                 status_code=response.status,
                                 payload=parsed if isinstance(parsed, dict) else None,
                             )
+                        await record_provider_api_log(
+                            db,
+                            provider="pajcash",
+                            method=method,
+                            path=path,
+                            http_status=response.status,
+                            latency_ms=latency_ms,
+                            success=True,
+                            payment_intent_id=payment_intent_id,
+                            paj_order_id=paj_order_id,
+                            bank_account_id=bank_account_id,
+                        )
                         return parsed
                 except aiohttp.ClientError as exc:
                     last_exc = exc
                     if attempt + 1 < attempts:
                         continue
+            latency_ms = int((time.monotonic() - started) * 1000)
+            await record_provider_api_log(
+                db,
+                provider="pajcash",
+                method=method,
+                path=path,
+                http_status=503,
+                latency_ms=latency_ms,
+                success=False,
+                error_message=f"Paj Cash network error: {last_exc}",
+                payment_intent_id=payment_intent_id,
+                paj_order_id=paj_order_id,
+                bank_account_id=bank_account_id,
+            )
             raise PajCashError(f"Paj Cash network error: {last_exc}", status_code=503)
 
         if self._session is not None:
@@ -263,12 +357,27 @@ class PajCashService:
         make_default: bool = True,
     ) -> MerchantBankAccount:
         """Register a Nigerian bank account with Paj Cash and persist its Solana deposit address."""
-        res = await self._request(
-            "POST",
-            "/pub/v2/bank-account",
-            json_body={"bankCode": bank_code, "accountNumber": account_number},
-            retry_on_network_error=True,
-        )
+        try:
+            res = await self._request(
+                "POST",
+                "/pub/v2/bank-account",
+                json_body={"bankCode": bank_code, "accountNumber": account_number},
+                retry_on_network_error=True,
+                db=db,
+            )
+        except PajCashError as exc:
+            await record_trace_event(
+                db,
+                source="paj",
+                event_type="paj_bank_register_failed",
+                summary=f"Paj Cash bank registration failed ({exc.status_code}): {exc.message}",
+                status="error",
+                actor_type="merchant",
+                actor_id=str(user_id),
+                details={"bankCode": bank_code, "accountNumberSuffix": account_number[-4:], "error": exc.message},
+                commit=True,
+            )
+            raise
 
         if make_default:
             existing_rows = (
@@ -317,6 +426,24 @@ class PajCashService:
                 is_default=make_default,
             )
         db.add(account)
+        await db.flush()
+        await record_trace_event(
+            db,
+            source="paj",
+            event_type="paj_bank_registered",
+            summary=f"Registered Paj Cash bank {account.bank_name} ({account.solana_address[:8]}...)",
+            status="ok",
+            bank_account_id=account.id,
+            actor_type="merchant",
+            actor_id=str(user_id),
+            details={
+                "pajAccountId": account.paj_account_id,
+                "bankCode": account.bank_code,
+                "bankName": account.bank_name,
+                "solanaAddress": account.solana_address,
+                "updatedExisting": existing is not None,
+            },
+        )
         await db.commit()
         await db.refresh(account)
         return account
@@ -367,7 +494,35 @@ class PajCashService:
         if webhook_url:
             body["webhookURL"] = webhook_url
 
-        res = await self._request("POST", "/pub/v2/offramp", json_body=body)
+        try:
+            res = await self._request(
+                "POST",
+                "/pub/v2/offramp",
+                json_body=body,
+                db=db,
+                payment_intent_id=payment_intent_id,
+                bank_account_id=bank_account_id,
+            )
+        except PajCashError as exc:
+            await record_trace_event(
+                db,
+                source="paj",
+                event_type="paj_offramp_create_failed",
+                summary=f"Paj Cash {token_symbol} offramp creation failed: {exc.message}",
+                status="error",
+                payment_intent_id=payment_intent_id,
+                bank_account_id=bank_account_id,
+                details={
+                    "token": token_symbol,
+                    "mint": mint,
+                    "fiatAmount": str(fiat_amount) if fiat_amount is not None else None,
+                    "error": exc.message,
+                    "statusCode": exc.status_code,
+                },
+                commit=True,
+            )
+            raise
+
         now_utc = datetime.now(timezone.utc)
         order = PajOfframpOrder(
             user_id=user_id,
@@ -395,6 +550,26 @@ class PajCashService:
             expires_at=now_utc + timedelta(hours=2),
         )
         db.add(order)
+        await db.flush()
+        await record_trace_event(
+            db,
+            source="paj",
+            event_type="paj_offramp_created",
+            summary=f"Paj Cash {token_symbol} offramp {order.paj_order_id} created ({order.token_amount} {token_symbol})",
+            status="info",
+            payment_intent_id=payment_intent_id,
+            paj_order_id=order.id,
+            bank_account_id=bank_account_id,
+            details={
+                "pajOrderId": order.paj_order_id,
+                "depositAddress": order.deposit_address,
+                "token": order.token_symbol,
+                "tokenAmount": order.token_amount,
+                "fiatAmount": order.fiat_amount,
+                "rate": order.rate,
+                "fee": order.fee_usdc,
+            },
+        )
         await db.commit()
         await db.refresh(order)
         return order
@@ -405,11 +580,17 @@ class PajCashService:
         """Fetch latest offramp order state from Paj Cash outside webhooks."""
         if not order.paj_order_id:
             raise ValueError("Offramp order has no Paj order ID")
+        prior_status = order.status
+        prior_sig = order.tx_signature
         try:
             res = await self._request(
                 "GET",
                 f"/pub/v2/transaction/{order.paj_order_id}",
                 retry_on_network_error=True,
+                db=db,
+                payment_intent_id=order.payment_intent_id,
+                paj_order_id=order.id,
+                bank_account_id=order.bank_account_id,
             )
         except PajCashError as exc:
             if exc.status_code == 404 and order.status == PajOrderStatus.INIT.value:
@@ -417,13 +598,57 @@ class PajCashService:
                 order.failure_reason = "Offramp order expired or not found on Paj Cash"
                 order.updated_at = utc_now()
                 db.add(order)
+                await record_trace_event(
+                    db,
+                    source="paj",
+                    event_type="paj_order_expired_404",
+                    summary=f"Paj order {order.paj_order_id} returned 404 -> marked ERROR",
+                    status="warn",
+                    payment_intent_id=order.payment_intent_id,
+                    paj_order_id=order.id,
+                    bank_account_id=order.bank_account_id,
+                    details={"pajOrderId": order.paj_order_id, "priorStatus": prior_status},
+                )
                 await db.commit()
                 await db.refresh(order)
                 return order
+            await record_trace_event(
+                db,
+                source="paj",
+                event_type="paj_reconcile_failed",
+                summary=f"Paj reconcile error for {order.paj_order_id}: {exc.message}",
+                status="error",
+                payment_intent_id=order.payment_intent_id,
+                paj_order_id=order.id,
+                bank_account_id=order.bank_account_id,
+                details={"pajOrderId": order.paj_order_id, "statusCode": exc.status_code, "error": exc.message},
+                commit=True,
+            )
             raise
 
         _apply_offramp_data(order, res)
         db.add(order)
+        changed = order.status != prior_status or order.tx_signature != prior_sig
+        await record_trace_event(
+            db,
+            source="paj",
+            event_type="paj_status_transition" if changed else "paj_reconcile_polled",
+            summary=(
+                f"Paj order {order.paj_order_id} transitioned {prior_status} -> {order.status}"
+                if changed
+                else f"Paj order {order.paj_order_id} polled ({order.status})"
+            ),
+            status="error" if order.status == PajOrderStatus.ERROR.value else ("ok" if changed else "info"),
+            payment_intent_id=order.payment_intent_id,
+            paj_order_id=order.id,
+            bank_account_id=order.bank_account_id,
+            details={
+                "pajOrderId": order.paj_order_id,
+                "priorStatus": prior_status,
+                "newStatus": order.status,
+                "txSignature": order.tx_signature,
+            },
+        )
         await db.commit()
         await db.refresh(order)
         return order

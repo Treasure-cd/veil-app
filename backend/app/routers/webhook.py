@@ -14,8 +14,9 @@ from app.routers.payments import mark_intent_funded_from_fiat, mark_intent_funde
 from app.services.trace import record_trace_event
 from app.services.message_service import send_msg
 from app.services.merchant_service import create_merchant
-from app.services.pajcash import PajCashService, verify_paj_webhook
+from app.services.pajcash import PajCashService, record_paj_webhook_event, verify_paj_webhook
 from app.services.payment import FossaPayService, verify_fossapay_webhook
+from app.services.refunds import sync_refund_from_payout
 from core.config import settings
 
 router = APIRouter(
@@ -298,6 +299,7 @@ async def fossapay_webhook(
             },
             commit=True,
         )
+        await sync_refund_from_payout(db, payment)
         await mark_intent_funded_from_fiat(db, payment)
 
     return {"status": "ok", "accepted": accepted}
@@ -310,19 +312,50 @@ async def pajcash_webhook(
 ):
     """Receive and verify asynchronous Paj Cash offramp status updates."""
     raw_body = await req.body()
+    import json
+
+    parsed_payload: dict | None = None
+    try:
+        loaded = json.loads(raw_body.decode("utf-8")) if raw_body else None
+        if isinstance(loaded, dict):
+            parsed_payload = loaded
+    except Exception:
+        parsed_payload = None
+
     if not verify_paj_webhook(raw_body, req.headers):
+        await record_paj_webhook_event(
+            db,
+            raw_body=raw_body,
+            headers=req.headers,
+            signature_valid=False,
+            matched_order=None,
+            payload=parsed_payload,
+            error_reason="Invalid Paj Cash webhook signature or stale timestamp",
+        )
         raise HTTPException(status_code=401, detail="Invalid Paj Cash webhook signature")
 
-    try:
-        import json
-        payload = json.loads(raw_body.decode("utf-8"))
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="Invalid JSON payload") from exc
+    if parsed_payload is None:
+        await record_paj_webhook_event(
+            db,
+            raw_body=raw_body,
+            headers=req.headers,
+            signature_valid=True,
+            matched_order=None,
+            payload=None,
+            error_reason="Invalid JSON payload or webhook envelope",
+        )
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
 
-    if not isinstance(payload, dict):
-        raise HTTPException(status_code=400, detail="Invalid webhook envelope")
-
-    order = await PajCashService().process_ramp_webhook(db, payload)
+    order = await PajCashService().process_ramp_webhook(db, parsed_payload)
+    await record_paj_webhook_event(
+        db,
+        raw_body=raw_body,
+        headers=req.headers,
+        signature_valid=True,
+        matched_order=order,
+        payload=parsed_payload,
+        error_reason=None if order is not None else "No matching PajOfframpOrder",
+    )
     if order is not None:
         await record_trace_event(
             db,
@@ -332,6 +365,7 @@ async def pajcash_webhook(
             status="error" if order.status == "ERROR" else "ok",
             payment_intent_id=order.payment_intent_id,
             paj_order_id=order.id,
+            bank_account_id=order.bank_account_id,
             details={
                 "pajOrderId": order.paj_order_id,
                 "status": order.status,
@@ -341,5 +375,18 @@ async def pajcash_webhook(
             commit=True,
         )
         await mark_intent_funded_from_paj(db, order)
+    else:
+        await record_trace_event(
+            db,
+            source="webhook",
+            event_type="paj_webhook_unmatched",
+            summary=f"Unmatched Paj Cash webhook for order {parsed_payload.get('id')}",
+            status="warn",
+            details={
+                "pajOrderId": parsed_payload.get("id"),
+                "status": parsed_payload.get("status"),
+            },
+            commit=True,
+        )
 
     return {"status": "ok", "matched": order is not None}

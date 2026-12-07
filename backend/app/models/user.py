@@ -19,17 +19,24 @@ class User(SQLModel, table=True):
         index=True
     )
 
+    email: Optional[str] = Field(
+        default=None,
+        unique=True,
+        index=True,
+        max_length=255,
+    )
+
     nonce: Optional[str] = Field(default=None)
 
     nonce_expires_at: Optional[datetime] = Field(
         default=None
     )
 
-    is_admin: bool = Field(
-        default=False
-    )
-
     default_settlement_target: Optional[str] = Field(default=None)
+
+    is_suspended: bool = Field(default=False)
+
+    suspended_reason: Optional[str] = Field(default=None)
 
     created_at: datetime = Field(
         default_factory=utc_now

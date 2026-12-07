@@ -3,9 +3,21 @@
 **/.playwright-cli/
 **/playwright-report/
 **/test-results/
-
+*.log
 # Anchor / Solana
 target/
 .anchor/
 test-ledger/
 **/*.rs.bk
+.vscode/
+**/node_modules/
+**/dist/
+**/build/
+**/.env
+**/.env.*
+!**/.env.example
+**/__pycache__/
+**/*.py[cod]
+**/.venv/
+**/venv/
+**/*.egg-info/

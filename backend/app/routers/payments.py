@@ -1141,6 +1141,8 @@ async def create_intent(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
+    if current_user.is_suspended:
+        raise HTTPException(status_code=403, detail="Merchant account is suspended.")
     if req.includeFiatCheckout and not req.allowFiatCheckout:
         raise HTTPException(
             status_code=400,
@@ -1437,6 +1439,17 @@ async def create_intent_paj_offramp(
         await db.refresh(existing_for_mint)
         return format_paj_offramp(existing_for_mint, is_owner=is_owner)
 
+    prior_other_init = (
+        await db.execute(
+            select(PajOfframpOrder)
+            .where(
+                PajOfframpOrder.payment_intent_id == intent.id,
+                PajOfframpOrder.status == PajOrderStatus.INIT.value,
+            )
+            .order_by(PajOfframpOrder.created_at.desc())
+        )
+    ).scalars().first()
+
     try:
         order = await service.create_offramp_order(
             db,
@@ -1457,23 +1470,25 @@ async def create_intent_paj_offramp(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except PajCashError as exc:
         _raise_paj_http_error(exc)
-    await record_trace_event(
-        db,
-        source="paj",
-        event_type="paj_order_created",
-        summary=f"Created Paj Cash {resolved['symbol']} offramp order ({order.token_amount} {resolved['symbol']})",
-        status="info",
-        payment_intent_id=intent.id,
-        paj_order_id=order.id,
-        details={
-            "pajOrderId": order.paj_order_id,
-            "depositAddress": order.deposit_address,
-            "token": resolved["symbol"],
-            "tokenAmount": order.token_amount,
-            "fiatAmount": order.fiat_amount,
-        },
-        commit=True,
-    )
+    if prior_other_init is not None and prior_other_init.id != order.id:
+        await record_trace_event(
+            db,
+            source="paj",
+            event_type="paj_token_switched",
+            summary=f"Switched Paj offramp token {prior_other_init.token_symbol} -> {order.token_symbol}",
+            status="info",
+            payment_intent_id=intent.id,
+            paj_order_id=order.id,
+            bank_account_id=bank_account.id,
+            details={
+                "priorOrderId": str(prior_other_init.id),
+                "priorPajOrderId": prior_other_init.paj_order_id,
+                "priorToken": prior_other_init.token_symbol,
+                "newOrderId": str(order.id),
+                "newToken": order.token_symbol,
+            },
+            commit=True,
+        )
     return format_paj_offramp(order, is_owner=is_owner)
 
 
@@ -1907,6 +1922,8 @@ async def create_fiat_checkout(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
+    if current_user.is_suspended:
+        raise HTTPException(status_code=403, detail="Merchant account is suspended.")
     if req.paymentIntentId is not None:
         intent = await db.get(PaymentIntent, req.paymentIntentId)
         if not intent or intent.user_id != current_user.id:
@@ -1937,6 +1954,8 @@ async def create_fiat_payout(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
+    if current_user.is_suspended:
+        raise HTTPException(status_code=403, detail="Merchant account is suspended.")
     if req.paymentIntentId is not None:
         intent = await db.get(PaymentIntent, req.paymentIntentId)
         if not intent or intent.user_id != current_user.id:
@@ -2030,6 +2049,18 @@ async def expire_fiat_payment(
         if payment.status == FiatPaymentStatus.COMPLETED.value:
             await mark_intent_funded_from_fiat(db, payment)
         _raise_fossapay_http_error(exc)
+    await record_trace_event(
+        db,
+        source="fossapay",
+        event_type="fossapay_checkout_expired",
+        summary=f"Expired FossaPay checkout {updated.reference}",
+        status="info",
+        payment_intent_id=updated.payment_intent_id,
+        fiat_payment_id=updated.id,
+        actor_type="merchant",
+        actor_id=str(current_user.id),
+        commit=True,
+    )
     return format_fiat_payment(updated, is_owner=True)
 
 

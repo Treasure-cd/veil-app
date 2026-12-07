@@ -1,11 +1,13 @@
 import json
 import logging
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any, Mapping, Sequence
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.admin import ProviderApiLog, Refund, RefundStatus
 from app.models.payment import (
     FiatPayment,
     FiatPaymentStatus,
@@ -15,13 +17,23 @@ from app.models.payment import (
     PaymentTraceEvent,
     SettlementTarget,
 )
+from core.request_context import get_request_id
 
 logger = logging.getLogger(__name__)
 
-SEED_ADMIN_ADDRESSES = frozenset({"6sVpTNzecJcdenKmmr34BPUEBpYqSSe3QHKut4iiXvKY"})
-
 _REDACT_KEYS = frozenset(
-    {"api_key", "apikey", "secret", "signature_header", "token", "authorization"}
+    {
+        "api_key",
+        "apikey",
+        "x-api-key",
+        "secret",
+        "signature_header",
+        "token",
+        "authorization",
+        "password",
+        "password_hash",
+        "totp_secret",
+    }
 )
 
 
@@ -53,8 +65,14 @@ async def record_trace_event(
     fiat_payment_id: UUID | None = None,
     paj_order_id: UUID | None = None,
     payroll_group_id: UUID | None = None,
+    bank_account_id: UUID | None = None,
+    refund_id: UUID | None = None,
+    site_id: UUID | None = None,
     details: Mapping[str, Any] | None = None,
     actor_address: str | None = None,
+    actor_type: str | None = None,
+    actor_id: str | None = None,
+    request_id: str | None = None,
     commit: bool = False,
 ) -> PaymentTraceEvent | None:
     """Append an immutable fund-flow trace record without breaking caller transactions."""
@@ -63,12 +81,18 @@ async def record_trace_event(
         fiat_payment_id=fiat_payment_id,
         paj_order_id=paj_order_id,
         payroll_group_id=payroll_group_id,
+        bank_account_id=bank_account_id,
+        refund_id=refund_id,
+        site_id=site_id,
         source=source,
         event_type=event_type,
         status=status,
         summary=summary[:500],
         details_json=_sanitize_details(details),
         actor_address=actor_address,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        request_id=request_id or get_request_id(),
     )
     try:
         db.add(event)
@@ -78,6 +102,50 @@ async def record_trace_event(
         return event
     except Exception as exc:
         logger.warning("Failed to record trace event (%s/%s): %s", source, event_type, exc)
+        return None
+
+
+async def record_provider_api_log(
+    db: AsyncSession | None,
+    *,
+    provider: str,
+    method: str,
+    path: str,
+    http_status: int | None,
+    latency_ms: int,
+    success: bool,
+    error_message: str | None = None,
+    payment_intent_id: UUID | None = None,
+    paj_order_id: UUID | None = None,
+    fiat_payment_id: UUID | None = None,
+    bank_account_id: UUID | None = None,
+    commit: bool = False,
+) -> ProviderApiLog | None:
+    """Persist outbound provider HTTP call telemetry without breaking the caller."""
+    if db is None:
+        return None
+    entry = ProviderApiLog(
+        provider=provider,
+        method=method.upper()[:12],
+        path=path[:255],
+        http_status=http_status,
+        latency_ms=max(0, int(latency_ms)),
+        success=success,
+        error_message=error_message[:500] if error_message else None,
+        request_id=get_request_id(),
+        payment_intent_id=payment_intent_id,
+        paj_order_id=paj_order_id,
+        fiat_payment_id=fiat_payment_id,
+        bank_account_id=bank_account_id,
+    )
+    try:
+        db.add(entry)
+        if commit:
+            await db.commit()
+            await db.refresh(entry)
+        return entry
+    except Exception as exc:
+        logger.warning("Failed to record provider API log (%s %s): %s", provider, path, exc)
         return None
 
 
@@ -105,9 +173,10 @@ def compute_flow_assessment(
     checkouts: Sequence[FiatPayment],
     payouts: Sequence[FiatPayment],
     paj_orders: Sequence[PajOfframpOrder],
+    refunds: Sequence[Refund] = (),
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Derive canonical paidVia, settlementStatus, anomalies, and recovery hint for an intent."""
+    """Derive canonical paidVia, settlementStatus, refundStatus, anomalies, and recovery hint."""
     now_utc = _utc_aware(now) or datetime.now(timezone.utc)
     primary_paj = select_primary_paj_order(paj_orders)
     latest_checkout = checkouts[0] if checkouts else None
@@ -124,6 +193,32 @@ def compute_flow_assessment(
         for row in paj_orders
         if row.status in (PajOrderStatus.PROCESSING.value, PajOrderStatus.COMPLETED.value)
     ]
+
+    completed_refunds = [r for r in refunds if r.status == RefundStatus.COMPLETED.value]
+    in_flight_refunds = [
+        r
+        for r in refunds
+        if r.status in (RefundStatus.REQUESTED.value, RefundStatus.APPROVED.value, RefundStatus.PROCESSING.value)
+    ]
+    failed_refunds = [r for r in refunds if r.status == RefundStatus.FAILED.value]
+
+    refunded_ngn = sum((Decimal(r.amount_ngn or "0") for r in completed_refunds), Decimal("0"))
+    if completed_refunds:
+        collected_ngn = sum((Decimal(c.amount or "0") for c in completed_checkouts), Decimal("0"))
+        if collected_ngn > 0 and refunded_ngn < collected_ngn:
+            refund_status = "partially_refunded"
+        else:
+            refund_status = "refunded"
+    elif any(r.status == RefundStatus.PROCESSING.value for r in refunds):
+        refund_status = "processing"
+    elif any(r.status == RefundStatus.APPROVED.value for r in refunds):
+        refund_status = "approved"
+    elif any(r.status == RefundStatus.REQUESTED.value for r in refunds):
+        refund_status = "requested"
+    elif failed_refunds:
+        refund_status = "failed"
+    else:
+        refund_status = "none"
 
     paid_via = intent.paid_via
     if paid_via is None:
@@ -147,7 +242,11 @@ def compute_flow_assessment(
         else:
             settlement_status = "settled" if intent.status == "funded" else "pending"
     else:
-        if primary_paj is not None and (paid_via == "paj" or primary_paj.status in (PajOrderStatus.PROCESSING.value, PajOrderStatus.COMPLETED.value, PajOrderStatus.ERROR.value)):
+        if primary_paj is not None and (
+            paid_via == "paj"
+            or primary_paj.status
+            in (PajOrderStatus.PROCESSING.value, PajOrderStatus.COMPLETED.value, PajOrderStatus.ERROR.value)
+        ):
             if primary_paj.status == PajOrderStatus.COMPLETED.value:
                 settlement_status = "settled"
             elif primary_paj.status == PajOrderStatus.PROCESSING.value:
@@ -181,13 +280,14 @@ def compute_flow_assessment(
     created_utc = _utc_aware(intent.created_at) or now_utc
     updated_utc = _utc_aware(intent.updated_at) or created_utc
 
-    # 1. Multiple payment rails accepted funds for the same intent
     has_completed_checkout = len(completed_checkouts) > 0
     has_paj_funds = len(active_paj_orders) > 0 or bool(
         any(order.tx_signature for order in paj_orders)
     )
     has_direct_onchain = bool(intent.fund_signature and paid_via == "crypto")
-    if has_completed_checkout and (has_paj_funds or has_direct_onchain):
+
+    # 1. Multiple payment rails accepted funds for the same intent (unless refunded)
+    if has_completed_checkout and (has_paj_funds or has_direct_onchain) and not completed_refunds:
         anomalies.append({
             "code": "duplicate_rail_payment",
             "severity": "critical",
@@ -195,14 +295,18 @@ def compute_flow_assessment(
         })
 
     # 2. Intent marked failed/expired despite a paid/processing checkout or Paj order
-    if intent.status == "failed" and (
-        has_completed_checkout
-        or any(
-            order.status in (PajOrderStatus.PROCESSING.value, PajOrderStatus.COMPLETED.value)
-            or bool(order.tx_signature)
-            for order in paj_orders
+    if (
+        intent.status == "failed"
+        and not completed_refunds
+        and (
+            has_completed_checkout
+            or any(
+                order.status in (PajOrderStatus.PROCESSING.value, PajOrderStatus.COMPLETED.value)
+                or bool(order.tx_signature)
+                for order in paj_orders
+            )
+            or bool(intent.fund_signature)
         )
-        or bool(intent.fund_signature)
     ):
         anomalies.append({
             "code": "expired_with_paid_rail",
@@ -216,6 +320,7 @@ def compute_flow_assessment(
         and (has_completed_checkout or paid_via == "fossapay")
         and intent.status in ("funded", "claimed")
         and len(completed_payouts) == 0
+        and not completed_refunds
     ):
         if latest_payout is None:
             anomalies.append({
@@ -297,10 +402,19 @@ def compute_flow_assessment(
             "message": "Private Umbra deposit has awaited merchant claim for over 24 hours.",
         })
 
-    # Recommend safest first recovery step
+    # 7. Refund failure alert
+    if failed_refunds and not in_flight_refunds and not completed_refunds:
+        anomalies.append({
+            "code": "refund_failed",
+            "severity": "high",
+            "message": f"Customer refund failed ({failed_refunds[0].failure_reason or 'payout error'}).",
+        })
+
     codes = {a["code"] for a in anomalies}
     recommended_action: str | None = None
-    if "funded_without_payout" in codes or "payout_failed" in codes:
+    if "duplicate_rail_payment" in codes and has_completed_checkout:
+        recommended_action = "refund_review"
+    elif "funded_without_payout" in codes or "payout_failed" in codes:
         recommended_action = "retry_payout"
     elif codes & {
         "expired_with_paid_rail",
@@ -311,12 +425,14 @@ def compute_flow_assessment(
         "paj_error",
     }:
         recommended_action = "reconcile"
-    elif "duplicate_rail_payment" in codes or "direct_crypto_on_fiat_intent" in codes:
+    elif "direct_crypto_on_fiat_intent" in codes:
         recommended_action = "manual_review"
 
     return {
         "paidVia": paid_via,
         "settlementStatus": settlement_status,
+        "refundStatus": refund_status,
+        "refundedAmountNgn": format(refunded_ngn, "f") if refunded_ngn > 0 else "0",
         "anomalies": anomalies,
         "recommendedAction": recommended_action,
         "primaryPaj": primary_paj,

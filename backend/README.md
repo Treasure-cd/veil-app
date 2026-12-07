@@ -31,6 +31,30 @@ stored as JSON, limited to registered page components, and can reference
 images by HTTP(S) URL. File uploads and custom HTML, CSS, or JavaScript are not
 supported.
 
+### Payment collections
+
+Site owners can publish fixed-NGN collections with custom payer forms at
+`veil.xyz/{site_slug}/collections/{collection_slug}`. The owner API supports
+creating/listing collections, publishing or unpublishing them, and reviewing
+their form submissions:
+
+- `POST /v1/sites/{site_id}/collections` creates a draft collection.
+- `POST /v1/sites/{site_id}/collections/{collection_id}/publish` publishes it.
+- `GET /v1/sites/{site_id}/collections/{collection_id}/submissions` lists responses.
+- `GET /v1/public/sites/{site_slug}/collections/{collection_slug}` returns a published form.
+- `POST /v1/public/sites/{site_slug}/collections/{collection_slug}/submissions` validates a response and creates a Veil checkout.
+
+Before publishing, the owner must provision the site's FossaPay wallet through
+`POST /v1/sites/{site_id}/fossapay-wallet` and provide the profile details
+required by FossaPay with explicit consent. FossaPay requires a unique customer
+email. Veil stores the FossaPay customer, wallet, and split identifiers plus the
+consent timestamp, but not the submitted profile. All FossaPay checkouts created
+for collections on that site use its activated 100% split to route settlement
+to the site's persistent wallet. If provisioning stops in an ambiguous state,
+reconcile with support before retrying to avoid duplicate provider-side wallets.
+The FossaPay merchant account also needs an active NGN master wallet with
+sufficient balance for recipient payout fees before splits can be activated.
+
 ## Deploy with FastAPI Cloud
 
 The FastAPI Cloud project is linked to this directory. Run deployment commands from `backend/`:

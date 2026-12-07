@@ -16,7 +16,7 @@ from sqlmodel import select
 
 from app.models.payment import MerchantBankAccount, PaymentIntent, SettlementTarget
 from app.models.user import User
-from app.models.whatsapp import WhatsAppLink, WhatsAppMessage, WhatsAppSession
+from app.models.whatsapp import WhatsAppLink, WhatsAppMessage, WhatsAppOutboundMessage, WhatsAppSession
 from app.services.payment_intents import create_payment_intent
 from app.services.phone_numbers import normalize_phone_number
 from app.services.rates import get_rates
@@ -30,10 +30,12 @@ from app.services.whatsapp_linking import (
 )
 from app.routers.settings import effective_settlement_target
 from app.services.whatsapp_client import (
+    buttons,
     format_ngn as _format_ngn,
     send_whatsapp as _send_whatsapp,
 )
 from app.services.whatsapp_parser import ParsedMessage, parse_message
+from app.services.whatsapp_responses import button_to_command, home_message, payment_created, payment_review
 from core.config import settings
 from core.session import get_session
 from pydantic import BaseModel
@@ -46,10 +48,7 @@ class SendMessageRequest(BaseModel):
 
 router = APIRouter(prefix="/whatsapp", tags=["whatsapp"])
 
-MENU = (
-    "I can help with payments. Try: `link 5000 for lunch`, `link 5000 private`, "
-    "`link 5000 crypto only`, `recent`, `rate`, `today`, or `help`."
-)
+MENU = "What would you like to do?"
 APOLOGY = "Sorry, Veil couldn't process that just now. Please try again shortly."
 
 
@@ -193,6 +192,7 @@ async def _build_inbound_reply(
     db: AsyncSession,
     from_raw: str,
     body: str,
+    button_id: str | None = None,
 ) -> str | None:
     try:
         try:
@@ -201,7 +201,15 @@ async def _build_inbound_reply(
             logger.warning("Meta WhatsApp webhook included an invalid sender number: {}", from_raw)
             return None
 
-        parsed = parse_message(body)
+        command = button_to_command(button_id) if button_id else None
+        if command == "cancel":
+            await db.execute(select(WhatsAppSession).where(WhatsAppSession.phone_e164 == phone))
+            existing = await db.get(WhatsAppSession, phone)
+            if existing:
+                await db.delete(existing)
+                await db.commit()
+            return "Cancelled. Nothing was changed."
+        parsed = parse_message(command or body)
         parser_source = "regex"
         parser_model: str | None = None
 
@@ -263,6 +271,12 @@ async def _build_inbound_reply(
                 await db.delete(session)
                 await db.commit()
                 session = None
+
+        if button_id == "confirm_payment" and session and session.state == "awaiting_confirmation":
+            parsed = parse_message(session.draft_amount_ngn or "0")
+            parsed["memo"] = session.draft_memo
+            parsed["receive_mode"] = session.draft_receive_mode
+            parsed["crypto_only"] = session.draft_crypto_only
 
         awaiting_amount = bool(session and session.state == "awaiting_amount")
         needs_ai = parsed["intent"] == "fallback" or (
@@ -336,6 +350,25 @@ async def _build_inbound_reply(
             return "The minimum request is ₦100. Please send an amount of ₦100 or more."
         if parsed["amount_error"] == "too_high":
             return "The maximum request is ₦10,000,000. Please send a lower amount."
+
+        guided_flow = session is not None or button_id in {"create_payment", "change_payment"}
+        if guided_flow and not (button_id == "confirm_payment" and session and session.state == "awaiting_confirmation"):
+            if session:
+                await db.delete(session)
+            session = WhatsAppSession(
+                phone_e164=phone,
+                state="awaiting_confirmation",
+                draft_amount_ngn=str(parsed["amount_ngn"]),
+                draft_memo=parsed["memo"],
+                draft_receive_mode=parsed["receive_mode"],
+                draft_crypto_only=parsed["crypto_only"],
+                expires_at=now + timedelta(minutes=10),
+                updated_at=now,
+            )
+            db.add(session)
+            await db.commit()
+            review_text, _ = payment_review(_format_ngn(parsed["amount_ngn"]), parsed["memo"])
+            return review_text
 
         is_non_wallet_user = user.address.startswith("whatsapp:")
         settlement_target = (
@@ -418,12 +451,8 @@ async def _build_inbound_reply(
             payment_options = "USDC or bank transfer"
         else:
             payment_options = "USDC only"
-        return (
-            f"Checkout link: {checkout_url}\n"
-            f"{_format_ngn(parsed['amount_ngn'])} (≈ {token_amount.normalize():f} {token})\n"
-            f"Payment options: {payment_options}.\n"
-            "Valid for 30 minutes."
-        )
+        created_text, _ = payment_created(checkout_url, _format_ngn(parsed["amount_ngn"]))
+        return created_text + f"\n\nApproximate settlement: {token_amount.normalize():f} {token}\nOptions: {payment_options}\nValid for 30 minutes."
     except Exception:
         logger.exception("WhatsApp message handling failed")
         try:
@@ -438,6 +467,7 @@ async def _handle_inbound_message(
     from_raw: str,
     body: str,
     message_id: str,
+    button_id: str | None = None,
 ) -> str | None:
     message = await db.get(WhatsAppMessage, message_id)
     if message:
@@ -456,9 +486,11 @@ async def _handle_inbound_message(
                 detail="WhatsApp message is still being processed",
             )
         message.received_at = datetime.now(timezone.utc)
+        message.processing_at = datetime.now(timezone.utc)
         await db.commit()
     else:
         message = WhatsAppMessage(message_sid=message_id)
+        message.processing_at = datetime.now(timezone.utc)
         db.add(message)
         try:
             await db.commit()
@@ -475,7 +507,7 @@ async def _handle_inbound_message(
             return message.reply_text or None
 
     logger.info("Processing Meta WhatsApp message {}", message_id)
-    reply_text = await _build_inbound_reply(db, from_raw, body)
+    reply_text = await _build_inbound_reply(db, from_raw, body, button_id)
     message = await db.get(WhatsAppMessage, message_id)
     if not message:
         raise RuntimeError("WhatsApp message record disappeared during processing")
@@ -510,6 +542,13 @@ async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_sess
             for change in entry.get("changes", []):
                 value = change.get("value", {})
                 for status in value.get("statuses", []):
+                    provider_id = str(status.get("id", "")).strip()
+                    if provider_id:
+                        outbound = (await db.execute(select(WhatsAppOutboundMessage).where(WhatsAppOutboundMessage.provider_message_id == provider_id))).scalars().first()
+                        if outbound:
+                            outbound.status = str(status.get("status", outbound.status))
+                            outbound.error_json = json.dumps(status.get("errors")) if status.get("errors") else None
+                            await db.commit()
                     if status.get("status") == "failed":
                         logger.error(
                             "WhatsApp delivery failed for {}: {}",
@@ -518,11 +557,18 @@ async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_sess
                         )
 
                 for msg in value.get("messages", []):
-                    if msg.get("type") != "text":
+                    if msg.get("type") not in {"text", "interactive"}:
                         continue
 
                     from_raw = str(msg.get("from", "")).strip()
-                    body = str(msg.get("text", {}).get("body", "")).strip()
+                    button_id = None
+                    if msg.get("type") == "interactive":
+                        interactive = msg.get("interactive", {})
+                        reply = interactive.get("button_reply") or interactive.get("list_reply") or {}
+                        button_id = str(reply.get("id", "")).strip() or None
+                        body = str(reply.get("title", "")).strip()
+                    else:
+                        body = str(msg.get("text", {}).get("body", "")).strip()
                     message_id = str(msg.get("id", "")).strip()
                     if not from_raw or not message_id:
                         continue
@@ -532,12 +578,47 @@ async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_sess
                         from_raw=from_raw,
                         body=body,
                         message_id=message_id,
+                        button_id=button_id,
                     )
                     if reply_text:
-                        await _send_whatsapp(to_number=from_raw, body=reply_text)
+                        payload = None
+                        if reply_text == MENU:
+                            _, payload = home_message()
+                        elif reply_text.startswith("Review payment link"):
+                            payload = buttons(reply_text, [("confirm_payment", "Create link"), ("change_payment", "Change details"), ("cancel", "Cancel")])
+                        elif reply_text.startswith("Your payment link is ready"):
+                            payload = buttons(reply_text, [("create_payment", "Create another"), ("recent_payments", "View payments")])
+                        elif "Reply *confirm* to get bank transfer" in reply_text:
+                            payload = buttons(reply_text, [("confirm_collection", "Confirm & Pay"), ("cancel", "Cancel")])
+                        idempotency_key = f"reply:{message_id}"
+                        outbound = (await db.execute(select(WhatsAppOutboundMessage).where(WhatsAppOutboundMessage.idempotency_key == idempotency_key))).scalars().first()
+                        if outbound is None:
+                            outbound = WhatsAppOutboundMessage(
+                                recipient_phone=from_raw,
+                                message_type="interactive" if payload else "text",
+                                idempotency_key=idempotency_key,
+                                payload_json=json.dumps(payload or {"type": "text", "text": {"body": reply_text}}, separators=(",", ":")),
+                                status="sending",
+                            )
+                            db.add(outbound)
+                            await db.commit()
+                        try:
+                            send_kwargs = {"to_number": from_raw, "body": reply_text}
+                            if payload:
+                                send_kwargs = {"to_number": from_raw, "body": None, "message": payload}
+                            outbound.provider_message_id = await _send_whatsapp(**send_kwargs)
+                            outbound.status = "sent"
+                            outbound.error_json = None
+                        except Exception as exc:
+                            outbound.status = "failed"
+                            outbound.error_json = json.dumps({"error": str(exc)})
+                            await db.commit()
+                            raise
+                        await db.commit()
                         message = await db.get(WhatsAppMessage, message_id)
                         if not message:
                             raise RuntimeError("WhatsApp message record disappeared after sending")
+                        message.reply_message_id = outbound.provider_message_id
                         message.replied_at = datetime.now(timezone.utc)
                         await db.commit()
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:

@@ -44,3 +44,21 @@ class Site(SQLModel, table=True):
         default=None,
         sa_column=Column(DateTime(timezone=False), nullable=True),
     )
+    fossapay_setup_status: str = Field(default="not_configured", max_length=32)
+    fossapay_customer_id: str | None = Field(
+        default=None, max_length=64, unique=True, index=True
+    )
+    fossapay_wallet_id: str | None = Field(
+        default=None, max_length=64, unique=True, index=True
+    )
+    fossapay_split_code: str | None = Field(
+        default=None, max_length=32, unique=True, index=True
+    )
+    fossapay_wallet_reference: str | None = Field(default=None, max_length=100)
+    fossapay_bank_name: str | None = Field(default=None, max_length=120)
+    fossapay_bank_code: str | None = Field(default=None, max_length=20)
+    fossapay_account_number: str | None = Field(default=None, max_length=32)
+    fossapay_consent_at: datetime | None = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=False), nullable=True),
+    )

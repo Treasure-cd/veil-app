@@ -1,11 +1,9 @@
 import { NavLink } from 'react-router'
-import { getVisibleNavItems } from './nav'
+import { NAV_ITEMS } from './nav'
 import { motion } from 'framer-motion'
-import { useAuth } from '../../auth/useAuth'
 
 export function BottomNav() {
-  const { user } = useAuth()
-  const items = getVisibleNavItems(user?.isAdmin)
+  const items = NAV_ITEMS
 
   return (
     <nav
