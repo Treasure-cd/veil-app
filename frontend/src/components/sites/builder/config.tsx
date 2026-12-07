@@ -163,7 +163,13 @@ export const siteConfig: Config<SiteComponents, SiteRootProps> = {
       fontFamily: 'sans',
       pageWidth: 'standard',
     },
-    render: ({ children, backgroundColor, textColor, fontFamily, pageWidth }) => (
+    render: ({
+      children,
+      backgroundColor,
+      textColor,
+      fontFamily,
+      pageWidth,
+    }: SiteRootProps & { children: React.ReactNode }) => (
       <main
         style={{
           backgroundColor: color(backgroundColor, '#ffffff'),

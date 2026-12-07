@@ -72,7 +72,7 @@ class Settings(BaseSettings):
     RATE_NGN_PER_USDT: float | None = Field(default=None)
     
     ALLOWED_ORIGINS: str = Field(
-        default="http://localhost:5173,http://localhost:3000,https://yourveil.vercel.app,https://www.yourveil.xyz,https://yourveil.xyz"
+        default="http://localhost:5173,http://localhost:3000,https://yourveil.vercel.app,https://www.yourveil.xyz,https://yourveil.xyz,https://admin.yourveil.xyz"
     )
     
     WASENDER_API_KEY: str | None = Field(default=None)
@@ -138,7 +138,12 @@ class Settings(BaseSettings):
     @property
     def allowed_origins_list(self) -> List[str]:
         origins = [origin.strip() for origin in self.ALLOWED_ORIGINS.split(",") if origin.strip()]
-        for origin in ("https://yourveil.vercel.app", "https://www.yourveil.xyz", "https://yourveil.xyz"):
+        for origin in (
+            "https://yourveil.vercel.app",
+            "https://www.yourveil.xyz",
+            "https://yourveil.xyz",
+            "https://admin.yourveil.xyz",
+        ):
             if origin not in origins:
                 origins.append(origin)
         return origins
