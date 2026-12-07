@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Copy, PencilSimple, XCircle } from '@phosphor-icons/react'
 import { Button } from '../components/ui/Button'
 import { Money } from '../components/ui/Money'
+import { formatNgn } from '../lib/money'
 import { api } from '../services/api'
 
 type IntentStatus = 'created' | 'funded' | 'claimed' | 'failed'
@@ -16,6 +17,12 @@ interface Transaction {
   settlementTarget?: 'crypto' | 'fiat'
   receiveMode: 'public' | 'private'
   createdAt: string
+  custodyMode?: 'master_wallet' | 'procured_wallet' | 'site_wallet' | 'paj' | 'crypto'
+  collectionAmountNgn?: string | null
+  checkoutFeeNgn?: string | null
+  netReceivableNgn?: string | null
+  settledAmountNgn?: string | null
+  pendingSettlementNgn?: string | null
 }
 
 function statusLabel(transaction: Transaction) {
@@ -135,6 +142,17 @@ export default function Transactions() {
                     {new Date(transaction.createdAt).toLocaleString()} · {transaction.settlementTarget === 'fiat' ? 'NGN settlement' : 'Crypto settlement'}
                   </p>
                   <Money amountNgn={transaction.amount_ngn} tokenAmount={transaction.amount_token} token="USDC" className="mt-2" primaryClassName="text-lg font-semibold text-primary" />
+                  {transaction.collectionAmountNgn != null && (
+                    <p className="mt-1.5 font-mono text-xs text-foreground/65">
+                      Collected {formatNgn(transaction.collectionAmountNgn)}
+                      {Number(transaction.checkoutFeeNgn || 0) > 0 ? ` · Fee ${formatNgn(transaction.checkoutFeeNgn!)}` : ''}
+                      {' · '}Settled {formatNgn(transaction.settledAmountNgn ?? '0')}
+                      {Number(transaction.pendingSettlementNgn || 0) > 0
+                        ? ` · Pending ${formatNgn(transaction.pendingSettlementNgn!)}`
+                        : ''}
+                      {transaction.custodyMode ? ` (${transaction.custodyMode.replaceAll('_', ' ')})` : ''}
+                    </p>
+                  )}
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" variant="secondary" onClick={() => void copyLink(transaction.id)} leftIcon={<Copy size={15} />}>Copy link</Button>

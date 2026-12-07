@@ -789,3 +789,55 @@ export const listAdminAuditLogs = (action = 'all') =>
   adminApi<{ total: number; items: AdminAuditLogItem[] }>(
     `/v1/admin/audit-logs?action=${encodeURIComponent(action)}`,
   )
+
+export interface AdminMasterWalletAudit {
+  masterWallet: {
+    liveAvailableBalance: string | null
+    currency: string
+    liveBalanceError: string | null
+    collectedGrossNgn: string
+    checkoutFeesNgn: string
+    netReceivableNgn: string
+    settledOutNgn: string
+    processingOutNgn: string
+    refundedNgn: string
+    expectedLiabilityNgn: string
+    liveMinusLiabilityNgn: string | null
+  }
+  procuredWallets: {
+    collectedGrossNgn: string
+    settledOutNgn: string
+  }
+  merchants: {
+    userId: string
+    address: string | null
+    email: string | null
+    payoutMode: string
+    payoutSchedule: string | null
+    hasProcuredWallet: boolean
+    procuredWalletId: string | null
+    masterCollectedGrossNgn: string
+    masterCheckoutFeesNgn: string
+    masterNetReceivableNgn: string
+    masterSettledNgn: string
+    masterProcessingNgn: string
+    masterRefundedNgn: string
+    masterPendingLiabilityNgn: string
+    procuredCollectedGrossNgn: string
+    procuredSettledNgn: string
+    checkoutCount: number
+    payoutCount: number
+  }[]
+}
+
+export const getAdminMasterWalletAudit = () =>
+  adminApi<AdminMasterWalletAudit>('/v1/admin/fiat/master-audit')
+
+export const adminSettleMerchantPending = (userId: string, note?: string) =>
+  adminApi<{ payoutsCreated: unknown[]; settledIntentCount: number; totalSettledNgn: string }>(
+    `/v1/admin/fiat/settle-merchant/${userId}`,
+    {
+      method: 'POST',
+      body: JSON.stringify(note ? { note } : {}),
+    },
+  )

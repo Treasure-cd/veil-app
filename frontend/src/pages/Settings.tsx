@@ -5,6 +5,7 @@ import { api } from '../services/api'
 import { useAuth } from '../auth/useAuth'
 import { Button } from '../components/ui/Button'
 import { BankAccountSetupCard } from '../components/payments/BankAccountSetupCard'
+import { CollectionWalletSection } from '../components/settings/CollectionWalletSection'
 
 interface WhatsAppStatus {
   linked: boolean
@@ -467,6 +468,8 @@ function Settings() {
         </div>
         {settlementError && <p role="alert" className="mt-3 text-sm text-red-700 dark:text-red-300">{settlementError}</p>}
       </section>
+
+      <CollectionWalletSection />
 
       <dialog
         ref={dialogRef}

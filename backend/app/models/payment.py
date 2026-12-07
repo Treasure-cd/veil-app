@@ -3,7 +3,7 @@ from enum import StrEnum
 from typing import Optional
 from uuid import UUID, uuid4
 
-from sqlalchemy import Column, DateTime
+from sqlalchemy import Column, DateTime, ForeignKey
 from sqlmodel import Field, SQLModel
 
 
@@ -89,6 +89,18 @@ class PaymentIntent(SQLModel, table=True):
     paid_via: Optional[str] = Field(default=None)
     source: Optional[str] = Field(default=None)
     failure_reason: Optional[str] = Field(default=None)
+    settled_by_payout_id: Optional[UUID] = Field(
+        default=None,
+        sa_column=Column(
+            ForeignKey(
+                "fiat_payments.id",
+                name="fk_payment_intents_settled_by_payout_id",
+                use_alter=True,
+            ),
+            nullable=True,
+            index=True,
+        ),
+    )
 
 
 class FiatPayment(SQLModel, table=True):
@@ -118,6 +130,7 @@ class FiatPayment(SQLModel, table=True):
     fee_bearer: Optional[str] = Field(default=None)
     route: Optional[str] = Field(default=None)
     split_code: Optional[str] = Field(default=None)
+    source_wallet_id: Optional[str] = Field(default=None, max_length=64)
     metadata_json: Optional[str] = Field(default=None)
 
     # Checkout virtual account details or payout beneficiary bank details
@@ -133,6 +146,18 @@ class FiatPayment(SQLModel, table=True):
     last_event_id: Optional[str] = Field(default=None)
     description: Optional[str] = Field(default=None, max_length=255)
     failure_reason: Optional[str] = Field(default=None)
+    settled_by_payout_id: Optional[UUID] = Field(
+        default=None,
+        sa_column=Column(
+            ForeignKey(
+                "fiat_payments.id",
+                name="fk_payment_intents_settled_by_payout_id",
+                use_alter=True,
+            ),
+            nullable=True,
+            index=True,
+        ),
+    )
 
     expires_at: Optional[datetime] = Field(
         default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
@@ -196,6 +221,18 @@ class PajOfframpOrder(SQLModel, table=True):
     tx_signature: Optional[str] = Field(default=None)
     narration: Optional[str] = Field(default=None, max_length=100)
     failure_reason: Optional[str] = Field(default=None)
+    settled_by_payout_id: Optional[UUID] = Field(
+        default=None,
+        sa_column=Column(
+            ForeignKey(
+                "fiat_payments.id",
+                name="fk_payment_intents_settled_by_payout_id",
+                use_alter=True,
+            ),
+            nullable=True,
+            index=True,
+        ),
+    )
     expires_at: Optional[datetime] = Field(
         default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
     )

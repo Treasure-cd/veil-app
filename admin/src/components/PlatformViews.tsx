@@ -17,8 +17,10 @@ import { formatDateTime, formatNgn, solanaExplorerTxUrl, truncateAddress } from 
 import {
   adminConfirmTotp,
   adminDisableTotp,
+  adminSettleMerchantPending,
   adminSetupTotp,
   createTeamAdmin,
+  getAdminMasterWalletAudit,
   listAdminAuditLogs,
   listAdminMerchants,
   listAdminPayroll,
@@ -40,6 +42,7 @@ import {
   updateTeamAdmin,
   type AdminCollectionItem,
   type AdminAuditLogItem,
+  type AdminMasterWalletAudit,
   type AdminMerchantItem,
   type AdminPayrollItem,
   type AdminRole,
@@ -592,19 +595,175 @@ export function SitesView({ adminRole }: { adminRole: AdminRole }) {
   )
 }
 
-export function PayrollAndFiatView() {
+export function PayrollAndFiatView({ adminRole }: { adminRole: AdminRole }) {
   const [payroll, setPayroll] = useState<AdminPayrollItem[]>([])
   const [unlinked, setUnlinked] = useState<(FiatPaymentItem & { userAddress: string | null })[]>([])
+  const [masterAudit, setMasterAudit] = useState<AdminMasterWalletAudit | null>(null)
+  const [settleBusyId, setSettleBusyId] = useState<string | null>(null)
+  const [auditNotice, setAuditNotice] = useState<string | null>(null)
+  const [auditError, setAuditError] = useState<string | null>(null)
+  const canOps = adminRole === 'ops_admin' || adminRole === 'super_admin'
 
-  useEffect(() => {
-    void Promise.all([listAdminPayroll(), listUnlinkedFiat()]).then(([p, u]) => {
+  const loadData = useCallback(async () => {
+    try {
+      const [p, u, m] = await Promise.all([
+        listAdminPayroll(),
+        listUnlinkedFiat(),
+        getAdminMasterWalletAudit(),
+      ])
       setPayroll(p.items)
       setUnlinked(u.items)
-    })
+      setMasterAudit(m)
+      setAuditError(null)
+    } catch (err) {
+      setAuditError(err instanceof Error ? err.message : 'Failed to load fiat audit.')
+    }
   }, [])
+
+  useEffect(() => {
+    void loadData()
+  }, [loadData])
 
   return (
     <div className="space-y-6">
+      {masterAudit && (
+        <section className="overflow-hidden rounded-panel border border-primary/10 bg-surface">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-primary/10 px-5 py-3.5">
+            <div>
+              <h2 className="text-sm font-semibold text-primary">Master Wallet Audit & Settlement Ledger</h2>
+              <p className="text-xs text-foreground/55">
+                Reconciles collections routed into Veil’s master wallet against settled payouts, refunds, and merchant pending liability.
+              </p>
+            </div>
+            <Button size="sm" variant="secondary" leftIcon={<ArrowsClockwise size={13} />} onClick={() => void loadData()}>
+              Refresh audit
+            </Button>
+          </div>
+
+          <div className="grid gap-3 border-b border-primary/10 p-4 sm:grid-cols-2 lg:grid-cols-5 text-xs">
+            <div className="rounded-card border border-primary/10 bg-background p-3">
+              <p className="text-[11px] text-foreground/55">Live Master Balance</p>
+              <p className="mt-1 font-mono text-base font-semibold text-primary">
+                {masterAudit.masterWallet.liveAvailableBalance !== null
+                  ? formatNgn(masterAudit.masterWallet.liveAvailableBalance)
+                  : 'Unavailable'}
+              </p>
+              {masterAudit.masterWallet.liveBalanceError && (
+                <p className="mt-0.5 truncate text-[10px] text-foreground/45" title={masterAudit.masterWallet.liveBalanceError}>
+                  {masterAudit.masterWallet.liveBalanceError}
+                </p>
+              )}
+            </div>
+            <div className="rounded-card border border-primary/10 bg-background p-3">
+              <p className="text-[11px] text-foreground/55">Master Collected (Gross)</p>
+              <p className="mt-1 font-mono text-base font-semibold text-primary">
+                {formatNgn(masterAudit.masterWallet.collectedGrossNgn)}
+              </p>
+              <p className="mt-0.5 text-[10px] text-foreground/50">
+                Checkout fees: {formatNgn(masterAudit.masterWallet.checkoutFeesNgn)}
+              </p>
+            </div>
+            <div className="rounded-card border border-primary/10 bg-background p-3">
+              <p className="text-[11px] text-foreground/55">Master Settled Out</p>
+              <p className="mt-1 font-mono text-base font-semibold text-emerald-700 dark:text-emerald-400">
+                {formatNgn(masterAudit.masterWallet.settledOutNgn)}
+              </p>
+              <p className="mt-0.5 text-[10px] text-foreground/50">
+                Processing: {formatNgn(masterAudit.masterWallet.processingOutNgn)}
+              </p>
+            </div>
+            <div className="rounded-card border border-primary/10 bg-background p-3">
+              <p className="text-[11px] text-foreground/55">Expected Liability (Owed)</p>
+              <p className="mt-1 font-mono text-base font-semibold text-amber-700 dark:text-amber-300">
+                {formatNgn(masterAudit.masterWallet.expectedLiabilityNgn)}
+              </p>
+              <p className="mt-0.5 text-[10px] text-foreground/50">
+                Variance: {masterAudit.masterWallet.liveMinusLiabilityNgn !== null ? formatNgn(masterAudit.masterWallet.liveMinusLiabilityNgn) : '—'}
+              </p>
+            </div>
+            <div className="rounded-card border border-primary/10 bg-background p-3">
+              <p className="text-[11px] text-foreground/55">Procured Split Wallets</p>
+              <p className="mt-1 font-mono text-base font-semibold text-primary">
+                {formatNgn(masterAudit.procuredWallets.collectedGrossNgn)}
+              </p>
+              <p className="mt-0.5 text-[10px] text-foreground/50">
+                Bypassed master via splitCode
+              </p>
+            </div>
+          </div>
+
+          {auditNotice && <p role="status" className="border-b border-primary/10 bg-emerald-50 px-5 py-2 text-xs text-emerald-800">{auditNotice}</p>}
+          {auditError && <p role="alert" className="border-b border-primary/10 bg-red-50 px-5 py-2 text-xs text-red-700">{auditError}</p>}
+
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[780px] text-left text-xs">
+              <thead className="border-b border-primary/10 bg-primary/[0.03] uppercase text-foreground/55">
+                <tr>
+                  <th className="px-4 py-2.5">Merchant</th>
+                  <th className="px-4 py-2.5">Payout & Custody</th>
+                  <th className="px-4 py-2.5">Master Collected</th>
+                  <th className="px-4 py-2.5">Settled Out</th>
+                  <th className="px-4 py-2.5">Master Liability</th>
+                  <th className="px-4 py-2.5">Procured Wallet</th>
+                  <th className="px-4 py-2.5 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-primary/5">
+                {masterAudit.merchants.map((m) => (
+                  <tr key={m.userId}>
+                    <td className="px-4 py-3">
+                      <p className="font-medium text-foreground">{m.email ?? '—'}</p>
+                      <p className="font-mono text-[11px] text-foreground/55">
+                        {m.address ? truncateAddress(m.address, 6) : m.userId}
+                      </p>
+                    </td>
+                    <td className="px-4 py-3">
+                      <p className="capitalize font-medium text-primary">
+                        {m.payoutMode}{m.payoutSchedule ? ` · ${m.payoutSchedule}` : ''}
+                      </p>
+                      <p className="text-[11px] text-foreground/55">
+                        {m.hasProcuredWallet ? `Procured (${m.procuredWalletId})` : 'Master wallet custody'}
+                      </p>
+                    </td>
+                    <td className="px-4 py-3 font-mono">{formatNgn(m.masterCollectedGrossNgn)}</td>
+                    <td className="px-4 py-3 font-mono text-emerald-700 dark:text-emerald-400">{formatNgn(m.masterSettledNgn)}</td>
+                    <td className="px-4 py-3 font-mono font-semibold text-amber-700 dark:text-amber-300">
+                      {formatNgn(m.masterPendingLiabilityNgn)}
+                    </td>
+                    <td className="px-4 py-3 font-mono">{formatNgn(m.procuredCollectedGrossNgn)}</td>
+                    <td className="px-4 py-3 text-right">
+                      {canOps && Number(m.masterPendingLiabilityNgn) > 0 && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          loading={settleBusyId === m.userId}
+                          onClick={() => {
+                            setSettleBusyId(m.userId)
+                            void adminSettleMerchantPending(m.userId, 'Admin master-wallet audit settlement')
+                              .then((res) => {
+                                setAuditNotice(`Settled ${res.settledIntentCount} collection(s) (${formatNgn(res.totalSettledNgn)}).`)
+                                return loadData()
+                              })
+                              .catch((err) => setAuditError(err instanceof Error ? err.message : 'Settlement failed.'))
+                              .finally(() => setSettleBusyId(null))
+                          }}
+                        >
+                          Settle Pending
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {masterAudit.merchants.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-foreground/50">No fiat collection ledger entries yet.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
       <section className="overflow-hidden rounded-panel border border-primary/10 bg-surface">
         <div className="border-b border-primary/10 px-5 py-3.5">
           <h2 className="text-sm font-semibold text-primary">Payroll Vaults ({payroll.length})</h2>

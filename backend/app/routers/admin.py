@@ -41,6 +41,10 @@ from app.models.payroll import PayrollGroup
 from app.models.site import Site
 from app.models.site_collection import SiteCollection, SiteCollectionSubmission
 from app.models.user import User
+from app.services.settlement_accounting import (
+    compute_admin_master_wallet_audit,
+    settle_pending_fiat_intents_for_user,
+)
 from app.services.site_memberships import record_site_audit
 from app.models.whatsapp import WhatsAppDecisionRecord, WhatsAppLink, WhatsAppOutboundMessage
 from app.routers.dependencies import get_current_admin, require_admin_roles
@@ -2010,6 +2014,47 @@ async def admin_suspend_merchant(
         "isSuspended": merchant.is_suspended,
         "suspendedReason": merchant.suspended_reason,
     }
+
+
+@router.get("/fiat/master-audit")
+async def get_admin_master_wallet_audit(db: AsyncSession = Depends(get_session)):
+    """Master-wallet inflows vs payouts vs per-merchant liability reconciliation."""
+    return await compute_admin_master_wallet_audit(db)
+
+
+@router.post("/fiat/settle-merchant/{user_id}")
+async def admin_settle_merchant_pending(
+    user_id: str,
+    http_req: Request,
+    body: Optional[AdminActionNoteRequest] = Body(default=None),
+    admin: AdminUser = Depends(_OPS_OR_ABOVE),
+    db: AsyncSession = Depends(get_session),
+):
+    """Trigger batch disbursement of accumulated pending fiat collections for a merchant."""
+    merchant = await db.get(User, parse_uuid(user_id))
+    if not merchant:
+        raise HTTPException(status_code=404, detail="merchant_not_found")
+    result = await settle_pending_fiat_intents_for_user(
+        db,
+        user=merchant,
+        manual=True,
+        include_procured=False,
+        actor_address=admin.wallet_address,
+        actor_type="admin",
+        actor_id=str(admin.id),
+    )
+    await record_admin_audit(
+        db,
+        action="admin_settle_merchant_pending",
+        resource_type="user",
+        resource_id=str(merchant.id),
+        admin=admin,
+        reason=body.note if body else None,
+        ip_address=_client_ip(http_req),
+        after=result,
+    )
+    await db.commit()
+    return result
 
 
 @router.get("/sites")

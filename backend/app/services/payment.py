@@ -678,8 +678,9 @@ class FossaPayService:
         remarks: str | None = None,
         metadata: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
+        source_wallet_id: str | None = None,
     ) -> FiatPayment:
-        """Send NGN from the business master wallet to a bank or FossaPay wallet."""
+        """Send NGN from the business master wallet (or a procured wallet) to a bank or FossaPay wallet."""
         amount = _validate_ngn_integer_amount(amount_ngn)
         _validate_reference(reference)
 
@@ -696,6 +697,7 @@ class FossaPayService:
                 "bank_name": bank_name,
                 "account_name": account_name,
                 "account_number": account_number,
+                "source_wallet_id": source_wallet_id,
                 "metadata_json": json.dumps(metadata) if metadata is not None else None,
                 "description": remarks,
                 "status": FiatPaymentStatus.PROCESSING.value,
@@ -715,6 +717,8 @@ class FossaPayService:
         }
         if remarks is not None:
             body["remarks"] = remarks
+        if source_wallet_id is not None:
+            body["sourceWalletId"] = source_wallet_id
         if metadata is not None:
             body["metadata"] = metadata
 

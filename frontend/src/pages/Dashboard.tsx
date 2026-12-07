@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { ArrowDownLeft, ArrowUpRight, Lightning, LockKey, PaperPlaneRight } from '@phosphor-icons/react'
 import { api } from '../services/api'
+import { getPayoutPreferences, type UserFiatSummary } from '../services/fiat'
 import { reconcileIntent, type PaidViaRail } from '../services/paj'
 import { Button } from '../components/ui/Button'
+import { CollectionSettlementSummaryCard } from '../components/payments/CollectionSettlementSummaryCard'
 import { Money } from '../components/ui/Money'
 import { formatNgn } from '../lib/money'
 
@@ -18,6 +20,7 @@ interface DashboardData {
   awaiting_claim_ngn: string
   vault_locked_ngn: string
   avg_payment_ngn: string
+  fiat_summary?: UserFiatSummary
   daily_volume: { date: string; amount_ngn: string }[]
   by_channel: Record<string, { total_ngn: string; count: number }>
   by_privacy: Record<'public' | 'private', { total_ngn: string; count: number }>
@@ -161,6 +164,7 @@ function DailyVolumeChart({ points }: { points: DashboardData['daily_volume'] })
 export default function Dashboard() {
   const navigate = useNavigate()
   const [data, setData] = useState<DashboardData | null>(null)
+  const [hasProcuredWallet, setHasProcuredWallet] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [reconcilingId, setReconcilingId] = useState<string | null>(null)
@@ -168,8 +172,12 @@ export default function Dashboard() {
 
   const loadDashboard = useCallback(async () => {
     try {
-      const result = await api<DashboardData>('/v1/dashboard')
+      const [result, prefs] = await Promise.all([
+        api<DashboardData>('/v1/dashboard'),
+        getPayoutPreferences().catch(() => null),
+      ])
       setData(result)
+      setHasProcuredWallet(Boolean(prefs?.has_procured_wallet))
       setError(null)
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Could not load dashboard data.')
@@ -242,6 +250,14 @@ export default function Dashboard() {
           <p className="mt-2 flex items-center gap-1.5 text-xs text-foreground/45"><LockKey size={13} /> Funded payroll vaults</p>
         </KpiCard>
       </section>
+
+      {data.fiat_summary && (
+        <CollectionSettlementSummaryCard
+          summary={data.fiat_summary}
+          hasProcuredWallet={hasProcuredWallet}
+          onSettled={loadDashboard}
+        />
+      )}
 
       {isEmpty ? (
         <section className="rounded-panel border border-primary/10 bg-surface px-6 py-12 text-center">

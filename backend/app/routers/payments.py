@@ -36,6 +36,11 @@ from app.routers.dependencies import get_current_user, get_optional_user
 from app.services.pajcash import PAJ_SOLANA_TOKENS, PajCashError, PajCashService
 from app.services.payment import FossaPayError, FossaPayService
 from app.services.payment_intents import create_payment_intent
+from app.services.settlement_accounting import (
+    checkout_gross_and_net,
+    compute_user_fiat_summary,
+    settle_pending_fiat_intents_for_user,
+)
 from app.services.trace import record_trace_event
 from app.services.whatsapp_notifications import notify_merchant_payment_received
 from core.config import settings
@@ -188,6 +193,8 @@ def format_fiat_payment(payment: FiatPayment, is_owner: bool = True) -> dict:
             "settlementAmount": payment.settlement_amount,
             "totalDebited": payment.total_debited,
             "route": payment.route,
+            "splitCode": payment.split_code,
+            "sourceWalletId": payment.source_wallet_id,
             "bankCode": payment.bank_code,
             "failureReason": payment.failure_reason,
             "updatedAt": _utc_iso(payment.updated_at),
@@ -415,7 +422,13 @@ async def _latest_payout_for_intent(
         )
         .order_by(FiatPayment.created_at.desc())
     )
-    return (await db.execute(stmt)).scalars().first()
+    direct = (await db.execute(stmt)).scalars().first()
+    if direct is not None:
+        return direct
+    intent = await db.get(PaymentIntent, intent_id)
+    if intent is not None and intent.settled_by_payout_id is not None:
+        return await db.get(FiatPayment, intent.settled_by_payout_id)
+    return None
 
 
 async def _settle_fiat_intent_payout(
@@ -426,8 +439,23 @@ async def _settle_fiat_intent_payout(
     allow_retry: bool = False,
     actor_address: str | None = None,
 ) -> FiatPayment | None:
-    """When a fiat-settled intent is paid by bank transfer, disburse NGN to the merchant's linked bank."""
-    if intent.settlement_target != SettlementTarget.FIAT.value or not intent.bank_account_id:
+    """When a fiat-settled intent is paid by bank transfer, disburse NGN immediately or hold for scheduled payout."""
+    if intent.settlement_target != SettlementTarget.FIAT.value:
+        return None
+    if intent.site_collection_id is not None:
+        return None
+
+    merchant = await db.get(User, intent.user_id)
+    has_procured_wallet = bool(
+        merchant is not None
+        and merchant.fossapay_setup_status == "ready"
+        and merchant.fossapay_wallet_id
+        and checkout.split_code
+        and checkout.split_code == merchant.fossapay_split_code
+    )
+    source_wallet_id = merchant.fossapay_wallet_id if has_procured_wallet and merchant else None
+
+    if not intent.bank_account_id:
         return None
 
     existing = await _latest_payout_for_intent(db, intent.id)
@@ -441,6 +469,38 @@ async def _settle_fiat_intent_payout(
             return existing
         if not allow_retry:
             return existing
+
+    # Respect scheduled payout mode (and default procured wallet holding unless immediate payout requested)
+    if merchant is not None and merchant.payout_mode == "scheduled" and not allow_retry:
+        already_scheduled = (
+            await db.execute(
+                select(PaymentIntent.id).where(PaymentIntent.id == intent.id)
+            )
+        ).first()
+        if already_scheduled is not None:
+            await record_trace_event(
+                db,
+                source="fossapay",
+                event_type="fossapay_payout_scheduled",
+                summary=(
+                    f"Collected ₦{checkout.settlement_amount or checkout.amount} held in "
+                    f"{'procured FossaPay wallet' if has_procured_wallet else 'master wallet'} "
+                    f"for {merchant.payout_schedule or 'daily'} scheduled payout"
+                ),
+                status="info",
+                payment_intent_id=intent.id,
+                fiat_payment_id=checkout.id,
+                details={
+                    "custodyMode": "procured_wallet" if has_procured_wallet else "master_wallet",
+                    "payoutSchedule": merchant.payout_schedule or "daily",
+                    "splitCode": checkout.split_code,
+                },
+                commit=True,
+            )
+        return None
+
+    if has_procured_wallet and not allow_retry and merchant and merchant.payout_mode != "immediate":
+        return None
 
     bank_account = await db.get(MerchantBankAccount, intent.bank_account_id)
     if bank_account is None:
@@ -496,7 +556,10 @@ async def _settle_fiat_intent_payout(
             account_number=bank_account.account_number,
             remarks=(intent.memo or intent.merchant_ref)[:255],
             idempotency_key=idempotency_key,
+            source_wallet_id=source_wallet_id,
         )
+        intent.settled_by_payout_id = payout.id
+        db.add(intent)
         await record_trace_event(
             db,
             source="fossapay",
@@ -818,7 +881,9 @@ async def _reconcile_intent_all_rails(
         and fiat_checkout is not None
         and fiat_checkout.status == FiatPaymentStatus.COMPLETED.value
     ):
-        fiat_payout = await _settle_fiat_intent_payout(db, intent, fiat_checkout)
+        merchant = await db.get(User, intent.user_id)
+        if merchant is None or merchant.payout_mode == "immediate":
+            fiat_payout = await _settle_fiat_intent_payout(db, intent, fiat_checkout)
 
     paj_offramp = await _latest_paj_offramp_for_intent(db, intent.id)
     bank_account = (
@@ -892,6 +957,49 @@ def format_intent(
         })
     token_decimals = 6 if intent.mint in settings.known_usdc_mints else 9
     data["amount_token"] = format(Decimal(intent.amount_atomic) / Decimal(10 ** token_decimals), "f")
+    if is_owner:
+        collection_amount_ngn: str | None = None
+        checkout_fee_ngn: str | None = None
+        net_receivable_ngn: str | None = None
+        settled_amount_ngn: str = "0"
+        pending_settlement_ngn: str = "0"
+        custody_mode = "crypto"
+        if intent.site_collection_id is not None:
+            custody_mode = "site_wallet"
+        elif fiat_checkout is not None and fiat_checkout.status == FiatPaymentStatus.COMPLETED.value:
+            gross, m_fee, net = checkout_gross_and_net(fiat_checkout)
+            collection_amount_ngn = str(int(gross) if gross == gross.to_integral_value() else gross)
+            checkout_fee_ngn = str(int(m_fee) if m_fee == m_fee.to_integral_value() else m_fee)
+            net_receivable_ngn = str(int(net) if net == net.to_integral_value() else net)
+            custody_mode = "procured_wallet" if fiat_checkout.split_code else "master_wallet"
+            if fiat_payout is not None and fiat_payout.status == FiatPaymentStatus.COMPLETED.value:
+                payout_amt = Decimal(str(fiat_payout.amount))
+                settled_amount_ngn = str(int(payout_amt) if payout_amt == payout_amt.to_integral_value() else payout_amt)
+            elif intent.site_collection_id is None:
+                pending_val = net
+                pending_settlement_ngn = str(int(pending_val) if pending_val == pending_val.to_integral_value() else pending_val)
+        elif paj_offramp is not None and paj_offramp.status == PajOrderStatus.COMPLETED.value:
+            custody_mode = "paj"
+            fiat_val = Decimal(str(paj_offramp.fiat_amount or intent.amount_ngn or "0"))
+            val_str = str(int(fiat_val) if fiat_val == fiat_val.to_integral_value() else fiat_val)
+            collection_amount_ngn = val_str
+            checkout_fee_ngn = "0"
+            net_receivable_ngn = val_str
+            settled_amount_ngn = val_str
+        elif intent.status in ("funded", "claimed") and intent.amount_ngn:
+            collection_amount_ngn = intent.amount_ngn
+            checkout_fee_ngn = "0"
+            net_receivable_ngn = intent.amount_ngn
+            settled_amount_ngn = intent.amount_ngn
+        data.update({
+            "settledByPayoutId": str(intent.settled_by_payout_id) if intent.settled_by_payout_id else None,
+            "custodyMode": custody_mode,
+            "collectionAmountNgn": collection_amount_ngn,
+            "checkoutFeeNgn": checkout_fee_ngn,
+            "netReceivableNgn": net_receivable_ngn,
+            "settledAmountNgn": settled_amount_ngn,
+            "pendingSettlementNgn": pending_settlement_ngn,
+        })
     return data
 
 async def verify_transfer(
@@ -1138,6 +1246,18 @@ async def _ensure_intent_fiat_checkout(
         )
         metadata["siteId"] = str(site.id)
         metadata["collectionId"] = str(collection.id)
+        metadata["custodyMode"] = "site_wallet"
+    else:
+        merchant = await db.get(User, intent.user_id)
+        if (
+            merchant is not None
+            and merchant.fossapay_setup_status == "ready"
+            and merchant.fossapay_split_code
+        ):
+            split_code = merchant.fossapay_split_code
+            metadata["custodyMode"] = "procured_wallet"
+        else:
+            metadata["custodyMode"] = "master_wallet"
     existing = await _latest_checkout_for_intent(db, intent.id)
     if existing and existing.status in (
         FiatPaymentStatus.PENDING.value,
@@ -1911,6 +2031,35 @@ async def confirm_claim(
     await db.refresh(intent)
     await _on_collection_intent_confirmed(db, intent)
     return format_intent(intent, is_owner=True)
+
+
+class SettlePendingRequest(BaseModel):
+    includeProcuredWallet: bool = False
+
+
+@router.get("/fiat/summary")
+async def get_fiat_collection_settlement_summary(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+):
+    return await compute_user_fiat_summary(db, user_id=current_user.id)
+
+
+@router.post("/fiat/settle-pending")
+async def settle_pending_fiat_collections(
+    req: Optional[SettlePendingRequest] = None,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+):
+    return await settle_pending_fiat_intents_for_user(
+        db,
+        user=current_user,
+        manual=True,
+        include_procured=bool(req and req.includeProcuredWallet),
+        actor_address=current_user.address,
+        actor_type="merchant",
+        actor_id=str(current_user.id),
+    )
 
 
 @router.get("/fiat")

@@ -871,7 +871,7 @@ export function AdminPortal() {
 
         {tab === 'merchants' && admin && <MerchantsView adminRole={admin.role} />}
         {tab === 'sites' && admin && <SitesView adminRole={admin.role} />}
-        {tab === 'payroll' && <PayrollAndFiatView />}
+        {tab === 'payroll' && admin && <PayrollAndFiatView adminRole={admin.role} />}
         {tab === 'webhooks' && admin && <WebhooksAndWhatsAppView adminRole={admin.role} />}
         {tab === 'team' && <TeamAndAuditView />}
       </main>
