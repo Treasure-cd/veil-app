@@ -6,6 +6,7 @@ export interface SiteSummary {
   name: string
   slug: string
   status: 'draft' | 'published'
+  my_role?: 'owner' | 'site_admin'
   created_at: string
   updated_at: string
   published_at: string | null

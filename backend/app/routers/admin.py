@@ -39,8 +39,9 @@ from app.models.payment import (
 )
 from app.models.payroll import PayrollGroup
 from app.models.site import Site
-from app.models.site_collection import SiteCollection
+from app.models.site_collection import SiteCollection, SiteCollectionSubmission
 from app.models.user import User
+from app.services.site_memberships import record_site_audit
 from app.models.whatsapp import WhatsAppDecisionRecord, WhatsAppLink, WhatsAppOutboundMessage
 from app.routers.dependencies import get_current_admin, require_admin_roles
 from app.routers.payments import (
@@ -2199,6 +2200,92 @@ async def admin_reassign_site(
         "previousOwnerId": before["ownerId"],
         "previousOwnerAddress": before["ownerAddress"],
         "previousOwnerEmail": before["ownerEmail"],
+    }
+
+
+class AdminCollectionFeeRequest(BaseModel):
+    feeBearer: Literal["customer", "merchant"]
+    reason: Optional[str] = Field(default=None, max_length=400)
+
+
+@router.get("/sites/{site_id}/collections")
+async def admin_list_site_collections(
+    site_id: str,
+    admin: AdminUser = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_session),
+):
+    site = await db.get(Site, parse_uuid(site_id))
+    if not site:
+        raise HTTPException(status_code=404, detail="site_not_found")
+    rows = (
+        await db.execute(
+            select(SiteCollection)
+            .where(SiteCollection.site_id == site.id)
+            .order_by(SiteCollection.created_at.desc())
+        )
+    ).scalars().all()
+    return {
+        "items": [
+            {
+                "id": str(c.id),
+                "siteId": str(c.site_id),
+                "name": c.name,
+                "slug": c.slug,
+                "amountNgn": c.amount_ngn,
+                "feeBearer": c.fee_bearer,
+                "historicalTellerEnabled": c.historical_teller_enabled,
+                "status": c.status,
+            }
+            for c in rows
+        ]
+    }
+
+
+@router.patch("/sites/collections/{collection_id}/fee-bearer")
+async def admin_update_collection_fee_bearer(
+    collection_id: str,
+    req: AdminCollectionFeeRequest,
+    http_req: Request,
+    admin: AdminUser = Depends(_OPS_OR_ABOVE),
+    db: AsyncSession = Depends(get_session),
+):
+    """Platform-admin override for collection fee bearer (applies only to newly created checkouts)."""
+    collection = await db.get(SiteCollection, parse_uuid(collection_id))
+    if not collection:
+        raise HTTPException(status_code=404, detail="collection_not_found")
+    prior = collection.fee_bearer
+    collection.fee_bearer = req.feeBearer
+    collection.updated_at = utc_now()
+    db.add(collection)
+    await record_site_audit(
+        db,
+        site_id=collection.site_id,
+        collection_id=collection.id,
+        actor_type="platform_admin",
+        actor_id=str(admin.id),
+        action="collection_fee_bearer_updated",
+        target_type="collection",
+        target_id=str(collection.id),
+        reason=req.reason,
+        details={"before": prior, "after": req.feeBearer},
+    )
+    await record_admin_audit(
+        db,
+        action="collection_fee_bearer_updated",
+        resource_type="site_collection",
+        resource_id=str(collection.id),
+        admin=admin,
+        reason=req.reason,
+        ip_address=_client_ip(http_req),
+        before={"feeBearer": prior},
+        after={"feeBearer": req.feeBearer},
+    )
+    await db.commit()
+    return {
+        "id": str(collection.id),
+        "siteId": str(collection.site_id),
+        "feeBearer": collection.fee_bearer,
+        "historicalTellerEnabled": collection.historical_teller_enabled,
     }
 
 

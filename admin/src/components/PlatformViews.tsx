@@ -24,6 +24,7 @@ import {
   listAdminPayroll,
   listAdminSessions,
   listAdminSites,
+  listAdminSiteCollections,
   listAdminTeam,
   listAdminWebhooks,
   listProviderApiLogs,
@@ -34,8 +35,10 @@ import {
   revokeAdminSession,
   suspendAdminMerchant,
   unpublishAdminSite,
+  updateAdminCollectionFeeBearer,
   updateAdminMerchantEmail,
   updateTeamAdmin,
+  type AdminCollectionItem,
   type AdminAuditLogItem,
   type AdminMerchantItem,
   type AdminPayrollItem,
@@ -200,6 +203,9 @@ export function SitesView({ adminRole }: { adminRole: AdminRole }) {
   const [newOwnerInput, setNewOwnerInput] = useState('')
   const [reassignReason, setReassignReason] = useState('')
   const [reassignBusy, setReassignBusy] = useState(false)
+  const [feeTarget, setFeeTarget] = useState<AdminSiteItem | null>(null)
+  const [siteCollections, setSiteCollections] = useState<AdminCollectionItem[]>([])
+  const [feeBusyId, setFeeBusyId] = useState<string | null>(null)
 
   const canOps = adminRole === 'ops_admin' || adminRole === 'super_admin'
 
@@ -341,6 +347,21 @@ export function SitesView({ adminRole }: { adminRole: AdminRole }) {
                         <Button
                           size="sm"
                           variant="secondary"
+                          onClick={() => {
+                            setFeeTarget(s)
+                            setError(null)
+                            void listAdminSiteCollections(s.id)
+                              .then((res) => setSiteCollections(res.items))
+                              .catch((err) => setError(err instanceof Error ? err.message : 'Failed loading site collections.'))
+                          }}
+                        >
+                          Collection Fees
+                        </Button>
+                      )}
+                      {canOps && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
                           leftIcon={<Swap size={13} />}
                           onClick={() => {
                             setReassignTarget(s)
@@ -376,6 +397,70 @@ export function SitesView({ adminRole }: { adminRole: AdminRole }) {
           </table>
         </div>
       </section>
+
+      {feeTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="fee-modal-title"
+            className="w-full max-w-lg rounded-panel border border-primary/15 bg-surface p-6 shadow-veil-lg"
+          >
+            <div className="flex items-center justify-between border-b border-primary/10 pb-3">
+              <div>
+                <h3 id="fee-modal-title" className="text-base font-semibold text-primary">
+                  Collection Fee Settings · {feeTarget.name}
+                </h3>
+                <p className="text-xs text-foreground/55">Applies to newly created checkouts only.</p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close fee settings modal"
+                onClick={() => setFeeTarget(null)}
+                className="rounded-card p-1.5 text-foreground/60 hover:bg-primary/10 hover:text-primary"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="mt-4 space-y-2.5">
+              {siteCollections.length === 0 ? (
+                <p className="py-6 text-center text-xs text-foreground/55">No collections created on this site yet.</p>
+              ) : (
+                siteCollections.map((c) => (
+                  <div key={c.id} className="flex items-center justify-between gap-3 rounded-card border border-primary/10 bg-background px-3 py-2.5 text-xs">
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold text-primary">{c.name}</p>
+                      <p className="text-foreground/55">/{c.slug} · ₦{c.amountNgn.toLocaleString()}</p>
+                    </div>
+                    <select
+                      aria-label={`Fee bearer for ${c.name}`}
+                      disabled={feeBusyId === c.id}
+                      value={c.feeBearer}
+                      onChange={(e) => {
+                        const next = e.target.value as 'customer' | 'merchant'
+                        setFeeBusyId(c.id)
+                        void updateAdminCollectionFeeBearer(c.id, next, 'Platform admin adjustment')
+                          .then(() => {
+                            setSiteCollections((prev) =>
+                              prev.map((item) => (item.id === c.id ? { ...item, feeBearer: next } : item)),
+                            )
+                            setFeedback(`Updated fee bearer for ${c.name} to ${next}.`)
+                          })
+                          .catch((err) => setError(err instanceof Error ? err.message : 'Failed to update fee bearer.'))
+                          .finally(() => setFeeBusyId(null))
+                      }}
+                      className="h-8 rounded-card border border-primary/15 bg-surface px-2 text-xs"
+                    >
+                      <option value="customer">Payer pays (customer)</option>
+                      <option value="merchant">Organisation pays (merchant)</option>
+                    </select>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {reassignTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">

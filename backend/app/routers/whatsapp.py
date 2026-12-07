@@ -35,6 +35,10 @@ from app.services.whatsapp_client import (
     send_whatsapp as _send_whatsapp,
 )
 from app.services.whatsapp_parser import ParsedMessage, parse_message
+from app.services.whatsapp_collections import (
+    handle_whatsapp_balance_command,
+    handle_whatsapp_collection_message,
+)
 from app.services.whatsapp_responses import button_to_command, home_message, payment_created, payment_review
 from core.config import settings
 from core.session import get_session
@@ -202,6 +206,11 @@ async def _build_inbound_reply(
             return None
 
         command = button_to_command(button_id) if button_id else None
+        collection_reply = await handle_whatsapp_collection_message(
+            db, phone=phone, body=body, button_id=button_id
+        )
+        if collection_reply is not None:
+            return collection_reply
         if command == "cancel":
             await db.execute(select(WhatsAppSession).where(WhatsAppSession.phone_e164 == phone))
             existing = await db.get(WhatsAppSession, phone)
@@ -258,6 +267,12 @@ async def _build_inbound_reply(
         user = await db.get(User, linked.merchant_id)
         if not user:
             return APOLOGY
+
+        balance_reply = await handle_whatsapp_balance_command(
+            db, user=user, raw_body=command or body
+        )
+        if balance_reply is not None:
+            return balance_reply
 
         session = await db.get(WhatsAppSession, phone)
         now = datetime.now(timezone.utc)

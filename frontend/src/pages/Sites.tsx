@@ -154,6 +154,18 @@ export default function Sites() {
                   >
                     Edit page
                   </Link>
+                  <Link
+                    to={`/sites/${site.id}/collections`}
+                    className="inline-flex h-9 items-center rounded-sm border border-primary/20 px-3 text-sm font-medium text-primary hover:bg-primary/5"
+                  >
+                    Collections
+                  </Link>
+                  <Link
+                    to={`/sites/${site.id}/insights`}
+                    className="inline-flex h-9 items-center rounded-sm border border-primary/20 px-3 text-sm font-medium text-primary hover:bg-primary/5"
+                  >
+                    Insights
+                  </Link>
                   {site.status === 'published' && (
                     <a
                       href={`/${site.slug}`}

@@ -120,6 +120,14 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("GEMINI_API_KEY", "GEMINI_APIKEY"),
     )
     GEMINI_MODEL: str = Field(default="gemini-3.5-flash-lite")
+    CLOUDINARY_CLOUD_NAME: str | None = Field(default=None)
+    CLOUDINARY_API_KEY: str | None = Field(default=None)
+    CLOUDINARY_API_SECRET: str | None = Field(default=None)
+    CLOUDINARY_UPLOAD_FOLDER: str = Field(default="veil/historical-tellers")
+    TELLER_MAX_UPLOAD_BYTES: int = Field(default=2 * 1024 * 1024, ge=1024)
+    TELLER_RETENTION_DAYS: int = Field(default=1, ge=1)
+    TELLER_OCR_ENABLED: bool = Field(default=True)
+    TELLER_TESSERACT_CMD: str | None = Field(default=None)
 
     @field_validator("WHATSAPP_PAYMENT_METHODS", mode="before")
     @classmethod

@@ -13,7 +13,11 @@ import Landing from './pages/Landing'
 import Sites from './pages/Sites'
 
 const SiteEditor = lazy(() => import('./pages/SiteEditor'))
+const SiteCollections = lazy(() => import('./pages/SiteCollections'))
+const SiteInsights = lazy(() => import('./pages/SiteInsights'))
+const MyCollections = lazy(() => import('./pages/MyCollections'))
 const PublicSite = lazy(() => import('./pages/PublicSite'))
+const PublicCollection = lazy(() => import('./pages/PublicCollection'))
 
 function App() {
   return (
@@ -24,6 +28,14 @@ function App() {
           element={
             <Suspense fallback={<main className="min-h-screen bg-white" />}>
               <PublicSite />
+            </Suspense>
+          }
+        />
+        <Route
+          path="/:siteSlug/collections/:collectionSlug"
+          element={
+            <Suspense fallback={<main className="min-h-screen bg-white" />}>
+              <PublicCollection />
             </Suspense>
           }
         />
@@ -40,6 +52,16 @@ function App() {
                 </Suspense>
               }
             />
+            <Route
+              path="/sites/:siteId/collections"
+              element={
+                <Suspense fallback={<p className="py-12 text-center text-sm">Loading collections…</p>}>
+                  <SiteCollections />
+                </Suspense>
+              }
+            />
+            <Route path="/sites/:siteId/insights" element={<Suspense fallback={<p className="py-12 text-center text-sm">Loading insights…</p>}><SiteInsights /></Suspense>} />
+            <Route path="/my-collections" element={<Suspense fallback={<p className="py-12 text-center text-sm">Loading receipts…</p>}><MyCollections /></Suspense>} />
             <Route path="/payments" element={<Payments />} />
             <Route path="/transactions" element={<Transactions />} />
             <Route path="/payroll" element={<Payroll />} />

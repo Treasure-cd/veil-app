@@ -28,6 +28,7 @@ class WhatsAppSession(SQLModel, table=True):
     draft_amount_ngn: str | None = Field(default=None)
     draft_receive_mode: str | None = Field(default=None)
     draft_crypto_only: bool = Field(default=False)
+    context_json: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     expires_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
     updated_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
 

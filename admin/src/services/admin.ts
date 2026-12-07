@@ -673,6 +673,35 @@ export const updateAdminMerchantEmail = (userId: string, email: string | null) =
     body: JSON.stringify({ email }),
   })
 
+export interface AdminCollectionItem {
+  id: string
+  siteId: string
+  name: string
+  slug: string
+  amountNgn: number
+  feeBearer: 'customer' | 'merchant'
+  historicalTellerEnabled: boolean
+  status: string
+}
+
+export const listAdminSiteCollections = (siteId: string) =>
+  adminApi<{ items: AdminCollectionItem[] }>(`/v1/admin/sites/${siteId}/collections`)
+
+export const updateAdminCollectionFeeBearer = (
+  collectionId: string,
+  feeBearer: 'customer' | 'merchant',
+  reason?: string,
+) =>
+  adminApi<{
+    id: string
+    siteId: string
+    feeBearer: 'customer' | 'merchant'
+    historicalTellerEnabled: boolean
+  }>(`/v1/admin/sites/collections/${collectionId}/fee-bearer`, {
+    method: 'PATCH',
+    body: JSON.stringify({ feeBearer, ...(reason ? { reason } : {}) }),
+  })
+
 export const reassignAdminSite = (
   siteId: string,
   payload: { ownerId?: string; ownerEmail?: string; ownerAddress?: string; reason?: string },

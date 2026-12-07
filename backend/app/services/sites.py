@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from app.models.site import Site, utc_now
+from app.models.site_collection import SiteMembership
 from app.models.user import User
 
 ALLOWED_COMPONENT_TYPES = frozenset(
@@ -66,6 +67,7 @@ RESERVED_SLUGS = frozenset(
         "api",
         "app",
         "checkout",
+        "my-collections",
         "pay",
         "payments",
         "payroll",
@@ -219,7 +221,9 @@ def _validate_props(props: dict[str, Any], allowed_props: frozenset[str]) -> Non
 async def list_owned_sites(db: AsyncSession, owner: User) -> list[Site]:
     result = await db.execute(
         select(Site)
-        .where(Site.owner_id == owner.id)
+        .outerjoin(SiteMembership, SiteMembership.site_id == Site.id)
+        .where((Site.owner_id == owner.id) | (SiteMembership.user_id == owner.id))
+        .distinct()
         .order_by(Site.updated_at.desc())
     )
     return list(result.scalars().all())
@@ -227,7 +231,13 @@ async def list_owned_sites(db: AsyncSession, owner: User) -> list[Site]:
 
 async def get_owned_site(db: AsyncSession, owner: User, site_id: UUID) -> Site:
     result = await db.execute(
-        select(Site).where(Site.id == site_id, Site.owner_id == owner.id)
+        select(Site)
+        .outerjoin(SiteMembership, SiteMembership.site_id == Site.id)
+        .where(
+            Site.id == site_id,
+            (Site.owner_id == owner.id) | (SiteMembership.user_id == owner.id),
+        )
+        .distinct()
     )
     site = result.scalars().first()
     if site is None:

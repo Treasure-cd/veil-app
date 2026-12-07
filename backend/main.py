@@ -25,6 +25,7 @@ from app.routers import (
     admin,
     admin_auth,
     sites,
+    site_collections,
     settings as settings_router,
 )
 from app.services.admin_auth import bootstrap_admin_from_env
@@ -177,6 +178,15 @@ async def _ensure_postgres_schema() -> None:
             )
         )
         for col_ddl in (
+            "ALTER TABLE site_collections ADD COLUMN IF NOT EXISTS fee_bearer VARCHAR(16) NOT NULL DEFAULT 'customer'",
+            "ALTER TABLE site_collections ADD COLUMN IF NOT EXISTS historical_teller_enabled BOOLEAN NOT NULL DEFAULT FALSE",
+            'ALTER TABLE site_collection_submissions ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES "user"(id)',
+            "ALTER TABLE site_collection_submissions ADD COLUMN IF NOT EXISTS payer_name VARCHAR(120)",
+            "ALTER TABLE site_collection_submissions ADD COLUMN IF NOT EXISTS payer_email VARCHAR(255)",
+            "ALTER TABLE site_collection_submissions ADD COLUMN IF NOT EXISTS payer_phone_e164 VARCHAR(32)",
+            "ALTER TABLE site_collection_submissions ADD COLUMN IF NOT EXISTS source VARCHAR(24) NOT NULL DEFAULT 'web'",
+            "ALTER TABLE site_collection_submissions ADD COLUMN IF NOT EXISTS fee_bearer VARCHAR(16)",
+            "ALTER TABLE whatsapp_sessions ADD COLUMN IF NOT EXISTS context_json TEXT",
             "ALTER TABLE payment_trace_events ADD COLUMN IF NOT EXISTS bank_account_id UUID",
             "ALTER TABLE payment_trace_events ADD COLUMN IF NOT EXISTS refund_id UUID",
             "ALTER TABLE payment_trace_events ADD COLUMN IF NOT EXISTS site_id UUID",
@@ -275,6 +285,7 @@ app.include_router(whatsapp_accounts.router, prefix="/v1")
 app.include_router(admin_auth.router, prefix="/v1")
 app.include_router(admin.router, prefix="/v1")
 app.include_router(sites.router, prefix="/v1")
+app.include_router(site_collections.router, prefix="/v1")
 app.include_router(settings_router.router, prefix="/v1")
 
 @app.get("/")

@@ -29,6 +29,8 @@ from app.models.payment import (
     SettlementTarget,
     utc_now,
 )
+from app.models.site import Site
+from app.models.site_collection import SiteCollection, SiteCollectionSubmission
 from app.models.user import User
 from app.routers.dependencies import get_current_user, get_optional_user
 from app.services.pajcash import PAJ_SOLANA_TOKENS, PajCashError, PajCashService
@@ -303,6 +305,19 @@ async def _mark_pending_fiat_checkout_superseded(
         db.add(row)
 
 
+async def _on_collection_intent_confirmed(db: AsyncSession, intent: PaymentIntent) -> None:
+    if intent.site_collection_id is None or intent.status not in {"funded", "claimed"}:
+        return
+    from app.services.receipts import issue_receipt_for_paid_intent
+    from app.services.whatsapp_collections import notify_site_admins_collection_paid
+
+    try:
+        await issue_receipt_for_paid_intent(db, intent)
+    except Exception:
+        logger.exception("Failed issuing collection receipt for intent %s", intent.id)
+    await notify_site_admins_collection_paid(db, intent)
+
+
 async def mark_intent_funded_from_paj(
     db: AsyncSession, order: PajOfframpOrder
 ) -> PaymentIntent | None:
@@ -356,6 +371,7 @@ async def mark_intent_funded_from_paj(
         await db.refresh(intent)
         if transitioned_to_funded:
             await notify_merchant_payment_received(db, intent)
+            await _on_collection_intent_confirmed(db, intent)
     return intent
 
 
@@ -565,6 +581,7 @@ async def mark_intent_funded_from_fiat(
         await db.commit()
         await db.refresh(intent)
         await notify_merchant_payment_received(db, intent)
+        await _on_collection_intent_confirmed(db, intent)
     if intent is not None:
         await _settle_fiat_intent_payout(db, intent, payment)
     return intent
@@ -727,6 +744,7 @@ async def _find_matching_onchain_transfer(
                         await db.commit()
                         await db.refresh(intent)
                         await notify_merchant_payment_received(db, intent)
+                        await _on_collection_intent_confirmed(db, intent)
                         return True
     except Exception as exc:
         logger.warning("On-chain reconciliation failed for intent %s: %s", intent.id, exc)
@@ -1088,12 +1106,49 @@ async def _ensure_intent_fiat_checkout(
     *,
     fee_bearer: Literal["customer", "merchant"] = "customer",
 ) -> FiatPayment:
+    split_code = None
+    metadata: dict[str, str] = {
+        "paymentIntentId": str(intent.id),
+        "merchantRef": intent.merchant_ref,
+    }
+    if intent.site_collection_id is not None:
+        collection = await db.get(SiteCollection, intent.site_collection_id)
+        site = await db.get(Site, collection.site_id) if collection else None
+        if (
+            site is None
+            or site.fossapay_setup_status != "ready"
+            or not site.fossapay_split_code
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="The site's FossaPay collection wallet is not ready.",
+            )
+        split_code = site.fossapay_split_code
+        submission = (
+            await db.execute(
+                select(SiteCollectionSubmission).where(
+                    SiteCollectionSubmission.payment_intent_id == intent.id
+                )
+            )
+        ).scalars().first()
+        fee_bearer = (
+            submission.fee_bearer
+            if submission and submission.fee_bearer in {"customer", "merchant"}
+            else collection.fee_bearer
+        )
+        metadata["siteId"] = str(site.id)
+        metadata["collectionId"] = str(collection.id)
     existing = await _latest_checkout_for_intent(db, intent.id)
     if existing and existing.status in (
         FiatPaymentStatus.PENDING.value,
         FiatPaymentStatus.PROCESSING.value,
         FiatPaymentStatus.COMPLETED.value,
     ):
+        if intent.site_collection_id is not None and existing.split_code != split_code:
+            raise HTTPException(
+                status_code=409,
+                detail="The existing checkout is not routed to the site's FossaPay wallet.",
+            )
         return existing
 
     amount_ngn = _whole_ngn_from_intent(intent)
@@ -1108,10 +1163,8 @@ async def _ensure_intent_fiat_checkout(
             reference=reference,
             fee_bearer=fee_bearer,
             description=(intent.memo or intent.merchant_ref)[:255],
-            metadata={
-                "paymentIntentId": str(intent.id),
-                "merchantRef": intent.merchant_ref,
-            },
+            metadata=metadata,
+            split_code=split_code,
         )
         await record_trace_event(
             db,
@@ -1773,6 +1826,7 @@ async def confirm_fund(
         raise HTTPException(status_code=409, detail="Signature already used") from exc
     await db.refresh(intent)
     await notify_merchant_payment_received(db, intent)
+    await _on_collection_intent_confirmed(db, intent)
     fiat_checkout = await _latest_checkout_for_intent(db, intent.id)
     bank_account = (
         await db.get(MerchantBankAccount, intent.bank_account_id)
@@ -1855,6 +1909,7 @@ async def confirm_claim(
     db.add(intent)
     await db.commit()
     await db.refresh(intent)
+    await _on_collection_intent_confirmed(db, intent)
     return format_intent(intent, is_owner=True)
 
 

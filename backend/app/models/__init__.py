@@ -24,8 +24,13 @@ from .payment import (
 )
 from .payroll import PayrollGroup, PayrollLink
 from .site_collection import (
+    HistoricalTellerSubmission,
+    SiteAuditEvent,
     SiteCollection,
+    SiteCollectionReceipt,
     SiteCollectionSubmission,
+    SiteMembership,
+    SiteReceiptTemplate,
 )
 from .whatsapp import (
     WhatsAppAuthChallenge,

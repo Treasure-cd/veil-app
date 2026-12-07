@@ -1,0 +1,768 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { Link, useParams } from 'react-router'
+import { ArrowSquareOut, Clipboard, DownloadSimple, Plus, Trash } from '@phosphor-icons/react'
+import { Button } from '../components/ui/Button'
+import { ReceiptTemplatesPanel } from '../components/sites/ReceiptTemplatesPanel'
+import { SiteMembersPanel } from '../components/sites/SiteMembersPanel'
+import { TellerReviewPanel } from '../components/sites/TellerReviewPanel'
+import { slugifySiteName } from '../lib/siteSlug'
+import { getSite, type Site } from '../services/sites'
+import {
+  createSiteCollection,
+  listCollectionSubmissions,
+  listSiteCollections,
+  publishSiteCollection,
+  getSiteFossaPayWallet,
+  setupSiteFossaPayWallet,
+  unpublishSiteCollection,
+  updateSiteCollection,
+  type CollectionFieldType,
+  type CollectionFormField,
+  type CollectionSubmission,
+  type SiteCollection,
+  type SiteFossaPayProfile,
+  type SiteFossaPayWallet,
+} from '../services/siteCollections'
+
+interface FormFieldDraft {
+  id: string
+  label: string
+  type: CollectionFieldType
+  required: boolean
+  optionsText: string
+}
+
+const initialFields: FormFieldDraft[] = [
+  { id: 'full_name', label: 'Full name', type: 'text', required: true, optionsText: '' },
+  { id: 'email', label: 'Email address', type: 'email', required: true, optionsText: '' },
+]
+
+const emptyFossaPayProfile: SiteFossaPayProfile = {
+  firstName: '',
+  lastName: '',
+  middleName: '',
+  emailAddress: '',
+  mobileNumber: '',
+  dateOfBirth: '',
+  address: '',
+  city: '',
+  country: 'Nigeria',
+  consent: false,
+}
+
+function formatNgn(amount: number) {
+  return new Intl.NumberFormat('en-NG', {
+    style: 'currency',
+    currency: 'NGN',
+    maximumFractionDigits: 0,
+  }).format(amount)
+}
+
+function csvCell(value: string | boolean | null | undefined) {
+  const text = value == null ? '' : String(value)
+  return `"${text.replaceAll('"', '""')}"`
+}
+
+function downloadResponses(
+  collection: SiteCollection,
+  submissions: CollectionSubmission[],
+) {
+  const header = ['Submitted at', 'Payment status', ...collection.form_fields.map((field) => field.label)]
+  const rows = submissions.map((submission) => [
+    submission.created_at,
+    submission.payment_status,
+    ...collection.form_fields.map((field) => submission.responses[field.id] ?? ''),
+  ])
+  const content = [header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n')
+  const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }))
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = `${collection.slug}-responses.csv`
+  anchor.click()
+  URL.revokeObjectURL(url)
+}
+
+export default function SiteCollections() {
+  const { siteId = '' } = useParams()
+  const [activeTab, setActiveTab] = useState<'collections' | 'tellers' | 'receipts' | 'admins'>('collections')
+  const [site, setSite] = useState<Site | null>(null)
+  const [wallet, setWallet] = useState<SiteFossaPayWallet | null>(null)
+  const [walletProfile, setWalletProfile] = useState<SiteFossaPayProfile>(emptyFossaPayProfile)
+  const [collections, setCollections] = useState<SiteCollection[]>([])
+  const [name, setName] = useState('')
+  const [slug, setSlug] = useState('')
+  const [slugTouched, setSlugTouched] = useState(false)
+  const [description, setDescription] = useState('')
+  const [amount, setAmount] = useState('')
+  const [fields, setFields] = useState<FormFieldDraft[]>(initialFields)
+  const [includeForm, setIncludeForm] = useState(true)
+  const [feeBearer, setFeeBearer] = useState<'customer' | 'merchant'>('customer')
+  const [historicalTellerEnabled, setHistoricalTellerEnabled] = useState(false)
+  const [submissions, setSubmissions] = useState<Record<string, CollectionSubmission[]>>({})
+  const [expandedCollection, setExpandedCollection] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [settingUpWallet, setSettingUpWallet] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+
+  const publicBase = useMemo(() => {
+    if (!site) return ''
+    return `${window.location.origin}/${site.slug}/collections/`
+  }, [site])
+
+  const loadData = useCallback(async () => {
+    if (!siteId) return
+    setLoading(true)
+    try {
+      const [siteDetails, siteCollections, siteWallet] = await Promise.all([
+        getSite(siteId),
+        listSiteCollections(siteId),
+        getSiteFossaPayWallet(siteId),
+      ])
+      setSite(siteDetails)
+      setCollections(siteCollections)
+      setWallet(siteWallet)
+      setError(null)
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Could not load collections.')
+    } finally {
+      setLoading(false)
+    }
+  }, [siteId])
+
+  useEffect(() => {
+    void loadData()
+  }, [loadData])
+
+  function updateField(index: number, patch: Partial<FormFieldDraft>) {
+    setFields((current) =>
+      current.map((field, fieldIndex) =>
+        fieldIndex === index ? { ...field, ...patch } : field,
+      ),
+    )
+  }
+
+  function addField() {
+    const id = `field_${fields.length + 1}`
+    setFields((current) => [
+      ...current,
+      { id, label: 'New field', type: 'text', required: false, optionsText: '' },
+    ])
+  }
+
+  async function handleCreate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!siteId) return
+    setSaving(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const formFields: CollectionFormField[] = fields.map((field) => ({
+        id: field.id,
+        label: field.label.trim(),
+        type: field.type,
+        required: field.required,
+        options: field.type === 'select'
+          ? field.optionsText.split(',').map((option) => option.trim()).filter(Boolean)
+          : [],
+      }))
+      const collection = await createSiteCollection(siteId, {
+        name: name.trim(),
+        slug: slugifySiteName(slug),
+        description: description.trim(),
+        amount_ngn: Number(amount),
+        form_fields: includeForm ? formFields : [],
+        fee_bearer: feeBearer,
+        historical_teller_enabled: historicalTellerEnabled,
+      })
+      setCollections((current) => [collection, ...current])
+      setName('')
+      setSlug('')
+      setSlugTouched(false)
+      setDescription('')
+      setAmount('')
+      setFields(initialFields)
+      setIncludeForm(true)
+      setFeeBearer('customer')
+      setHistoricalTellerEnabled(false)
+      setNotice('Collection created as a draft. Publish it when it is ready to accept payments.')
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Could not create the collection.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleWalletSetup(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!siteId) return
+    setSettingUpWallet(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const result = await setupSiteFossaPayWallet(siteId, walletProfile)
+      setWallet(result)
+      setWalletProfile(emptyFossaPayProfile)
+      setNotice('The site FossaPay wallet is ready. FossaPay checkouts will route to this account.')
+    } catch (err: unknown) {
+      const setupError = err instanceof Error ? err.message : 'Could not set up the site FossaPay wallet.'
+      try {
+        setWallet(await getSiteFossaPayWallet(siteId))
+        setError(setupError)
+      } catch (refreshError: unknown) {
+        const statusError = refreshError instanceof Error
+          ? refreshError.message
+          : 'Wallet status could not be refreshed.'
+        setError(`${setupError} ${statusError}`)
+      }
+    } finally {
+      setSettingUpWallet(false)
+    }
+  }
+
+  function updateWalletProfile<K extends keyof SiteFossaPayProfile>(
+    key: K,
+    value: SiteFossaPayProfile[K],
+  ) {
+    setWalletProfile((current) => ({ ...current, [key]: value }))
+  }
+
+  async function togglePublished(collection: SiteCollection) {
+    setError(null)
+    try {
+      const updated = collection.status === 'published'
+        ? await unpublishSiteCollection(siteId, collection.id)
+        : await publishSiteCollection(siteId, collection.id)
+      setCollections((current) =>
+        current.map((item) => item.id === updated.id ? updated : item),
+      )
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Could not update collection status.')
+    }
+  }
+
+  async function patchCollectionSetting(
+    collection: SiteCollection,
+    patch: { fee_bearer?: 'customer' | 'merchant'; historical_teller_enabled?: boolean },
+  ) {
+    setError(null)
+    setNotice(null)
+    try {
+      const updated = await updateSiteCollection(siteId, collection.id, patch)
+      setCollections((current) =>
+        current.map((item) => (item.id === updated.id ? updated : item)),
+      )
+      setNotice(`Updated settings for ${collection.name}. New checkouts will use this setting.`)
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Could not update collection settings.')
+    }
+  }
+
+  async function copyLink(collection: SiteCollection) {
+    try {
+      await navigator.clipboard.writeText(`${publicBase}${collection.slug}`)
+      setNotice('Collection link copied. Paste it into a Button URL in your site editor.')
+      setError(null)
+    } catch {
+      setError('Could not copy the collection link. Select and copy the URL shown on the card.')
+    }
+  }
+
+  async function toggleSubmissions(collection: SiteCollection) {
+    if (expandedCollection === collection.id) {
+      setExpandedCollection(null)
+      return
+    }
+    setExpandedCollection(collection.id)
+    if (submissions[collection.id]) return
+    try {
+      const rows = await listCollectionSubmissions(siteId, collection.id)
+      setSubmissions((current) => ({ ...current, [collection.id]: rows }))
+      setError(null)
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Could not load form responses.')
+    }
+  }
+
+  return (
+    <div className="space-y-8">
+      <header className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <Link to="/sites" className="text-sm text-foreground/55 hover:text-primary">← Your sites</Link>
+          {site && <Link to={`/sites/${site.id}/insights`} className="ml-4 text-sm text-foreground/55 hover:text-primary">View financial insights →</Link>}
+          <h1 className="mt-3 text-3xl font-semibold tracking-tight text-primary">
+            {site ? `${site.name} collections` : 'Payment collections'}
+          </h1>
+          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-foreground/60">
+            Publish fixed-amount dues with optional forms, fee settings, customizable receipts, delegated site admins, and opt-in historical teller review.
+          </p>
+        </div>
+        {site && (
+          <Link
+            to={`/sites/${site.id}/edit`}
+            className="inline-flex h-9 items-center gap-2 rounded-sm border border-primary/20 px-3 text-sm font-medium text-primary hover:bg-primary/5"
+          >
+            Edit site <ArrowSquareOut size={15} />
+          </Link>
+        )}
+      </header>
+
+      <nav className="flex flex-wrap gap-2 border-b border-primary/10 pb-3" role="tablist" aria-label="Site collection management">
+        {(
+          [
+            { key: 'collections', label: 'Collections & Wallet' },
+            { key: 'tellers', label: 'Historical Tellers' },
+            { key: 'receipts', label: 'Receipts & Templates' },
+            { key: 'admins', label: 'Site Admins' },
+          ] as const
+        ).map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === t.key}
+            onClick={() => setActiveTab(t.key)}
+            className={`rounded-pill px-4 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === t.key
+                ? 'bg-primary-action text-white'
+                : 'bg-primary/5 text-foreground/70 hover:text-primary'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </nav>
+
+      {activeTab === 'tellers' && <TellerReviewPanel siteId={siteId} collections={collections} />}
+      {activeTab === 'receipts' && <ReceiptTemplatesPanel siteId={siteId} collections={collections} />}
+      {activeTab === 'admins' && (
+        <SiteMembersPanel siteId={siteId} isOwner={(site?.my_role ?? 'owner') === 'owner'} />
+      )}
+
+      {activeTab === 'collections' && (
+      <>
+      <section className="rounded-panel border border-primary/10 bg-surface p-5 sm:p-7">
+        <h2 className="font-semibold text-primary">Site FossaPay wallet</h2>
+        {loading ? (
+          <p role="status" className="mt-3 text-sm text-foreground/55">Loading wallet status…</p>
+        ) : wallet?.status === 'ready' ? (
+          <div className="mt-3 flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p className="text-sm text-foreground/60">
+                FossaPay checkouts from this site route to its dedicated wallet.
+              </p>
+              <p className="mt-3 font-medium text-primary">
+                {wallet.bank_name} · {wallet.account_number}
+              </p>
+              <p className="mt-1 text-xs text-foreground/45">Bank code: {wallet.bank_code}</p>
+            </div>
+            <span className="rounded-pill bg-emerald-100 px-2.5 py-1 text-xs font-medium text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300">
+              Ready
+            </span>
+          </div>
+        ) : wallet && [
+          'creating_customer',
+          'creating_wallet',
+          'creating_split',
+          'configuring_split',
+          'activating_split',
+          'needs_reconciliation',
+        ].includes(wallet.status) ? (
+          <p role="alert" className="mt-3 text-sm text-amber-800 dark:text-amber-300">
+            FossaPay setup may have completed remotely but needs reconciliation. Contact Veil support before retrying.
+          </p>
+        ) : (site?.my_role ?? 'owner') !== 'owner' ? (
+          <p className="mt-3 text-sm text-foreground/60">
+            Only the site owner can provision the site’s FossaPay wallet.
+          </p>
+        ) : (
+          <>
+            <p className="mt-1 max-w-3xl text-sm text-foreground/55">
+              FossaPay requires an individual customer profile to provision each site wallet. Use an email not already used for another FossaPay customer. Veil sends these details to FossaPay for provisioning and does not store the submitted profile.
+            </p>
+            <form onSubmit={(event) => void handleWalletSetup(event)} className="mt-5 space-y-4">
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <label className="block text-sm font-medium">
+                  First name (no spaces or numbers)
+                  <input required value={walletProfile.firstName} onChange={(event) => updateWalletProfile('firstName', event.target.value)} className="mt-2 h-10 w-full rounded-sm border border-primary/15 bg-background px-3 text-sm" />
+                </label>
+                <label className="block text-sm font-medium">
+                  Last name (no spaces or numbers)
+                  <input required value={walletProfile.lastName} onChange={(event) => updateWalletProfile('lastName', event.target.value)} className="mt-2 h-10 w-full rounded-sm border border-primary/15 bg-background px-3 text-sm" />
+                </label>
+                <label className="block text-sm font-medium">
+                  Middle name (optional; no spaces or numbers)
+                  <input value={walletProfile.middleName} onChange={(event) => updateWalletProfile('middleName', event.target.value)} className="mt-2 h-10 w-full rounded-sm border border-primary/15 bg-background px-3 text-sm" />
+                </label>
+                <label className="block text-sm font-medium">
+                  Email (unique in FossaPay)
+                  <input required type="email" value={walletProfile.emailAddress} onChange={(event) => updateWalletProfile('emailAddress', event.target.value)} className="mt-2 h-10 w-full rounded-sm border border-primary/15 bg-background px-3 text-sm" />
+                </label>
+                <label className="block text-sm font-medium">
+                  Mobile number
+                  <input required type="tel" value={walletProfile.mobileNumber} onChange={(event) => updateWalletProfile('mobileNumber', event.target.value)} className="mt-2 h-10 w-full rounded-sm border border-primary/15 bg-background px-3 text-sm" />
+                </label>
+                <label className="block text-sm font-medium">
+                  Date of birth
+                  <input required type="date" value={walletProfile.dateOfBirth} onChange={(event) => updateWalletProfile('dateOfBirth', event.target.value)} className="mt-2 h-10 w-full rounded-sm border border-primary/15 bg-background px-3 text-sm" />
+                </label>
+                <label className="block text-sm font-medium sm:col-span-2">
+                  Address
+                  <input required value={walletProfile.address} onChange={(event) => updateWalletProfile('address', event.target.value)} className="mt-2 h-10 w-full rounded-sm border border-primary/15 bg-background px-3 text-sm" />
+                </label>
+                <label className="block text-sm font-medium">
+                  City
+                  <input required value={walletProfile.city} onChange={(event) => updateWalletProfile('city', event.target.value)} className="mt-2 h-10 w-full rounded-sm border border-primary/15 bg-background px-3 text-sm" />
+                </label>
+                <label className="block text-sm font-medium">
+                  Country
+                  <input required value={walletProfile.country} onChange={(event) => updateWalletProfile('country', event.target.value)} className="mt-2 h-10 w-full rounded-sm border border-primary/15 bg-background px-3 text-sm" />
+                </label>
+              </div>
+              <label className="flex max-w-3xl items-start gap-2 text-sm text-foreground/65">
+                <input
+                  required
+                  type="checkbox"
+                  checked={walletProfile.consent}
+                  onChange={(event) => updateWalletProfile('consent', event.target.checked)}
+                  className="mt-1"
+                />
+                <span>I consent to Veil sending these details to FossaPay to create this site’s customer wallet. Veil stores the FossaPay wallet and routing identifiers, not this profile.</span>
+              </label>
+              <Button type="submit" loading={settingUpWallet} disabled={!walletProfile.consent}>
+                Set up FossaPay wallet
+              </Button>
+            </form>
+          </>
+        )}
+      </section>
+
+      <section className="rounded-panel border border-primary/10 bg-surface p-5 sm:p-7">
+        <h2 className="font-semibold text-primary">Create a collection</h2>
+        <p className="mt-1 text-sm text-foreground/55">
+          Add member details or custom fields. Form responses are saved with each payment for your review.
+        </p>
+        <form onSubmit={handleCreate} className="mt-5 space-y-5">
+          <div className="grid gap-4 md:grid-cols-2">
+            <label className="block text-sm font-medium">
+              Collection name
+              <input
+                required
+                maxLength={80}
+                value={name}
+                onChange={(event) => {
+                  setName(event.target.value)
+                  if (!slugTouched) setSlug(slugifySiteName(event.target.value))
+                }}
+                placeholder="Faculty dues"
+                className="mt-2 h-11 w-full rounded-sm border border-primary/15 bg-background px-3 text-sm outline-none focus:border-primary"
+              />
+            </label>
+            <label className="block text-sm font-medium">
+              URL slug
+              <div className="mt-2 flex h-11 items-center rounded-sm border border-primary/15 bg-background px-3 text-sm focus-within:border-primary">
+                <span className="shrink-0 text-foreground/40">…/collections/</span>
+                <input
+                  required
+                  maxLength={120}
+                  value={slug}
+                  onChange={(event) => {
+                    setSlugTouched(true)
+                    setSlug(slugifySiteName(event.target.value))
+                  }}
+                  className="min-w-0 flex-1 bg-transparent outline-none"
+                  aria-label="Collection URL slug"
+                />
+              </div>
+            </label>
+          </div>
+          <div className="grid gap-4 md:grid-cols-[1fr_16rem]">
+            <label className="block text-sm font-medium">
+              Description
+              <textarea
+                maxLength={500}
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                rows={3}
+                placeholder="Who should pay these dues and what are they for?"
+                className="mt-2 w-full rounded-sm border border-primary/15 bg-background px-3 py-2 text-sm outline-none focus:border-primary"
+              />
+            </label>
+            <label className="block text-sm font-medium">
+              Fixed amount (NGN)
+              <input
+                required
+                type="number"
+                min="1"
+                step="1"
+                value={amount}
+                onChange={(event) => setAmount(event.target.value)}
+                placeholder="5000"
+                className="mt-2 h-11 w-full rounded-sm border border-primary/15 bg-background px-3 text-sm outline-none focus:border-primary"
+              />
+              <span className="mt-1 block text-xs text-foreground/45">Each completed form uses this amount.</span>
+            </label>
+          </div>
+
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-primary">Payer form</h3>
+                <p className="text-xs text-foreground/50">Do not ask for card or wallet secret details here.</p>
+              </div>
+              <label className="flex items-center gap-2 text-xs text-foreground/65">
+                <input type="checkbox" checked={includeForm} onChange={(event) => {
+                  const enabled = event.target.checked
+                  setIncludeForm(enabled)
+                  if (enabled && fields.length === 0) setFields(initialFields)
+                  if (!enabled) setFields([])
+                }} />
+                Collect payer details
+              </label>
+              {includeForm && <button
+                type="button"
+                onClick={addField}
+                disabled={fields.length >= 20}
+                className="inline-flex h-8 items-center gap-1 rounded-sm border border-primary/20 px-2.5 text-xs font-medium text-primary disabled:opacity-50"
+              >
+                <Plus size={14} /> Add field
+              </button>}
+            </div>
+            {!includeForm ? <p className="rounded-sm border border-dashed border-primary/15 p-4 text-xs text-foreground/55">No custom form. Payers will go straight to the fixed-amount checkout.</p> : fields.map((field, index) => (
+              <div key={field.id} className="grid gap-3 rounded-sm border border-primary/10 p-3 md:grid-cols-[1fr_10rem_auto_auto] md:items-end">
+                <label className="block text-xs font-medium">
+                  Field label
+                  <input
+                    required
+                    maxLength={80}
+                    value={field.label}
+                    onChange={(event) => updateField(index, { label: event.target.value })}
+                    className="mt-1.5 h-9 w-full rounded-sm border border-primary/15 bg-background px-2.5 text-sm outline-none focus:border-primary"
+                  />
+                </label>
+                <label className="block text-xs font-medium">
+                  Field type
+                  <select
+                    value={field.type}
+                    onChange={(event) => updateField(index, { type: event.target.value as CollectionFieldType })}
+                    className="mt-1.5 h-9 w-full rounded-sm border border-primary/15 bg-background px-2 text-sm"
+                  >
+                    <option value="text">Short text</option>
+                    <option value="email">Email</option>
+                    <option value="number">Number</option>
+                    <option value="select">Dropdown</option>
+                    <option value="checkbox">Checkbox</option>
+                  </select>
+                </label>
+                <label className="flex h-9 items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={field.required}
+                    onChange={(event) => updateField(index, { required: event.target.checked })}
+                  />
+                  Required
+                </label>
+                <button
+                  type="button"
+                  aria-label={`Remove ${field.label || 'form'} field`}
+                  disabled={false}
+                  onClick={() => setFields((current) => current.filter((_, itemIndex) => itemIndex !== index))}
+                  className="inline-flex h-9 items-center justify-center rounded-sm px-2 text-foreground/50 hover:bg-red-50 hover:text-red-700 disabled:opacity-30"
+                >
+                  <Trash size={16} />
+                </button>
+                {field.type === 'select' && (
+                  <label className="block text-xs font-medium md:col-span-2">
+                    Dropdown options, separated by commas
+                    <input
+                      required
+                      value={field.optionsText}
+                      onChange={(event) => updateField(index, { optionsText: event.target.value })}
+                      placeholder="Year 1, Year 2, Year 3"
+                      className="mt-1.5 h-9 w-full rounded-sm border border-primary/15 bg-background px-2.5 text-sm outline-none focus:border-primary"
+                    />
+                  </label>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="grid gap-4 rounded-sm border border-primary/10 p-4 sm:grid-cols-2">
+            <label className="block text-sm font-medium">Checkout fee
+              <select value={feeBearer} onChange={(event) => setFeeBearer(event.target.value as 'customer' | 'merchant')} className="mt-2 h-10 w-full rounded-sm border border-primary/15 bg-background px-2 text-sm">
+                <option value="customer">Payer pays the fee</option>
+                <option value="merchant">Organisation pays the fee</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-2 self-end pb-2 text-sm">
+              <input type="checkbox" checked={historicalTellerEnabled} onChange={(event) => setHistoricalTellerEnabled(event.target.checked)} />
+              Enable historical teller review for this collection
+            </label>
+          </div>
+
+          <Button type="submit" loading={saving} disabled={!name.trim() || !slug || !amount}>
+            Create draft collection
+          </Button>
+        </form>
+      </section>
+
+      {notice && <p role="status" className="text-sm text-emerald-700 dark:text-emerald-300">{notice}</p>}
+      {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}
+
+      <section>
+        <div className="mb-4 flex items-center justify-between gap-4">
+          <h2 className="text-lg font-semibold text-primary">Collections</h2>
+          <span className="text-xs text-foreground/45">{collections.length} total</span>
+        </div>
+        {loading ? (
+          <p role="status" className="rounded-panel border border-primary/10 bg-surface p-6 text-sm text-foreground/55">
+            Loading collections…
+          </p>
+        ) : collections.length === 0 ? (
+          <p className="rounded-panel border border-dashed border-primary/20 bg-surface p-8 text-center text-sm text-foreground/55">
+            No collections yet. Create a draft above to get started.
+          </p>
+        ) : (
+          <ul className="space-y-4">
+            {collections.map((collection) => {
+              const publicUrl = `${publicBase}${collection.slug}`
+              const rows = submissions[collection.id]
+              return (
+                <li key={collection.id} className="rounded-panel border border-primary/10 bg-surface p-5">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-semibold text-primary">{collection.name}</h3>
+                        <span className={[
+                          'rounded-pill px-2.5 py-1 text-xs font-medium',
+                          collection.status === 'published'
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300'
+                            : 'bg-foreground/5 text-foreground/60',
+                        ].join(' ')}>
+                          {collection.status === 'published' ? 'Published' : 'Draft'}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-sm text-foreground/55">{formatNgn(collection.amount_ngn)} per payer</p>
+                      <p className="mt-2 break-all text-xs text-foreground/45">{publicUrl}</p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button type="button" variant="secondary" onClick={() => void copyLink(collection)}>
+                        <Clipboard size={15} /> Copy link
+                      </Button>
+                      <Button
+                        type="button"
+                        disabled={collection.status !== 'published' && wallet?.status !== 'ready'}
+                        onClick={() => void togglePublished(collection)}
+                      >
+                        {collection.status === 'published' ? 'Unpublish' : 'Publish'}
+                      </Button>
+                      {collection.status === 'published' && (
+                        <a
+                          href={`/${site?.slug}/collections/${collection.slug}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label={`Open ${collection.name} collection`}
+                          className="inline-flex h-9 items-center rounded-sm border border-primary/20 px-3 text-primary hover:bg-primary/5"
+                        >
+                          <ArrowSquareOut size={16} />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                  <p className="mt-3 text-xs text-foreground/45">
+                    To add this to your page, paste its URL into a Button block in the site editor.
+                  </p>
+                  <div className="mt-4 flex flex-wrap items-center gap-4 rounded-sm border border-primary/10 bg-background/60 px-3 py-2.5 text-xs">
+                    <label className="flex items-center gap-2 font-medium text-foreground/75">
+                      Fee bearer:
+                      <select
+                        aria-label={`Fee bearer for ${collection.name}`}
+                        value={collection.fee_bearer}
+                        onChange={(e) =>
+                          void patchCollectionSetting(collection, {
+                            fee_bearer: e.target.value as 'customer' | 'merchant',
+                          })
+                        }
+                        className="h-8 rounded-sm border border-primary/15 bg-surface px-2 text-xs"
+                      >
+                        <option value="customer">Payer pays fee</option>
+                        <option value="merchant">Organisation pays fee</option>
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-2 font-medium text-foreground/75">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(collection.historical_teller_enabled)}
+                        onChange={(e) =>
+                          void patchCollectionSetting(collection, {
+                            historical_teller_enabled: e.target.checked,
+                          })
+                        }
+                      />
+                      Allow historical teller backfill
+                    </label>
+                  </div>
+                  <div className="mt-4 flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => void toggleSubmissions(collection)}
+                      className="text-sm font-medium text-primary hover:underline"
+                    >
+                      {expandedCollection === collection.id ? 'Hide responses' : 'View responses'}
+                    </button>
+                    {rows && rows.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => downloadResponses(collection, rows)}
+                        className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+                      >
+                        <DownloadSimple size={15} /> Export CSV
+                      </button>
+                    )}
+                  </div>
+                  {expandedCollection === collection.id && (
+                    <div className="mt-4 overflow-x-auto border-t border-primary/10 pt-4">
+                      {!rows ? (
+                        <p className="text-sm text-foreground/50">Loading responses…</p>
+                      ) : rows.length === 0 ? (
+                        <p className="text-sm text-foreground/50">No responses yet.</p>
+                      ) : (
+                        <table className="w-full min-w-[36rem] text-left text-sm">
+                          <thead>
+                            <tr className="text-xs text-foreground/50">
+                              <th className="py-2 pr-3">Submitted</th>
+                              <th className="py-2 pr-3">Payment</th>
+                              {collection.form_fields.map((field) => (
+                                <th key={field.id} className="py-2 pr-3">{field.label}</th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {rows.map((row) => (
+                              <tr key={row.id} className="border-t border-primary/5">
+                                <td className="py-2 pr-3">{new Date(row.created_at).toLocaleString()}</td>
+                                <td className="py-2 pr-3 capitalize">{row.payment_status}</td>
+                                {collection.form_fields.map((field) => (
+                                  <td key={field.id} className="py-2 pr-3">
+                                    {String(row.responses[field.id] ?? '')}
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                    </div>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </section>
+      </>
+      )}
+    </div>
+  )
+}
