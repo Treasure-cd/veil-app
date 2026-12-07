@@ -1,0 +1,48 @@
+import type { SitePageData } from '../components/sites/builder/config'
+import { api } from './api'
+
+export interface SiteSummary {
+  id: string
+  name: string
+  slug: string
+  status: 'draft' | 'published'
+  created_at: string
+  updated_at: string
+  published_at: string | null
+}
+
+export interface Site extends SiteSummary {
+  draft_data: SitePageData
+}
+
+export interface PublicSite {
+  name: string
+  slug: string
+  data: SitePageData
+  published_at: string | null
+}
+
+export const listSites = () => api<SiteSummary[]>('/v1/sites')
+
+export const createSite = (name: string, slug: string) =>
+  api<Site>('/v1/sites', {
+    method: 'POST',
+    body: JSON.stringify({ name, slug }),
+  })
+
+export const getSite = (siteId: string) => api<Site>(`/v1/sites/${siteId}`)
+
+export const saveSiteDraft = (siteId: string, data: SitePageData) =>
+  api<Site>(`/v1/sites/${siteId}/draft`, {
+    method: 'PUT',
+    body: JSON.stringify({ data }),
+  })
+
+export const publishSite = (siteId: string) =>
+  api<Site>(`/v1/sites/${siteId}/publish`, { method: 'POST' })
+
+export const unpublishSite = (siteId: string) =>
+  api<Site>(`/v1/sites/${siteId}/unpublish`, { method: 'POST' })
+
+export const getPublicSite = (slug: string) =>
+  api<PublicSite>(`/v1/public/sites/${encodeURIComponent(slug)}`)

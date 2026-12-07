@@ -2,6 +2,19 @@
 
 This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
 
+## Veil Sites
+
+Signed-in users can create pages from **Sites** in the Veil app, customize
+sections with the drag-and-drop editor, save drafts, and publish at
+`/{slug}`. A published page uses the owner's colors, typography, layout, and
+content, with only a small “Powered by Veil” attribution. The editor offers
+registered page blocks and HTTP(S) image URLs; uploads and user-authored code
+are not supported.
+
+Public pages are client-rendered by the existing SPA, so the frontend host must
+rewrite unknown single-segment paths to `index.html`. The API must be reachable
+at the configured `API_URL` and have the Sites migration applied.
+
 Currently, two official plugins are available:
 
 - [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)

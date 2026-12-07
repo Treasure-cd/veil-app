@@ -13,6 +13,24 @@ uv run fastapi dev
 
 The API docs are at `http://127.0.0.1:8000/docs`.
 
+## Veil Sites
+
+Veil Sites lets an authenticated user create and edit branded public pages at
+`veil.xyz/{slug}`. Management endpoints use the existing Bearer JWT:
+
+- `GET /v1/sites` lists the authenticated user's sites.
+- `POST /v1/sites` creates a site with a unique, URL-safe slug.
+- `GET` and `PATCH /v1/sites/{site_id}` read or update site details.
+- `PUT /v1/sites/{site_id}/draft` saves the page builder data.
+- `POST /v1/sites/{site_id}/publish` publishes the saved draft.
+- `POST /v1/sites/{site_id}/unpublish` removes it from public access.
+- `GET /v1/public/sites/{slug}` returns only a published page.
+
+Run the existing Alembic upgrade before deploying the API. Site pages are
+stored as JSON, limited to registered page components, and can reference
+images by HTTP(S) URL. File uploads and custom HTML, CSS, or JavaScript are not
+supported.
+
 ## Deploy with FastAPI Cloud
 
 The FastAPI Cloud project is linked to this directory. Run deployment commands from `backend/`:

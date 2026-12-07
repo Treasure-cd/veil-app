@@ -1,5 +1,6 @@
 from .inventory import Inventory
 from .merchant import Merchant
+from .site import Site
 from .user import User
 from .payment import (
     FiatPayment,
