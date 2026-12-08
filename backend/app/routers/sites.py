@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.site import Site
-from app.models.site_collection import SiteAuditEvent
+from app.models.site_collection import SiteAuditEvent, SiteCollection
 from app.models.user import User
 from app.routers.dependencies import get_current_user
 from app.services import sites as site_service
@@ -18,7 +18,7 @@ from app.services.site_memberships import (
     list_site_memberships,
     remove_site_admin,
 )
-from app.services.site_assets import CloudinarySiteAssetStorage
+from app.services.site_assets import CloudinarySiteAssetStorage, is_cloudinary_logo_configured
 from app.services.site_templates import list_templates
 from core.session import get_session
 from sqlalchemy import desc
@@ -53,6 +53,8 @@ class SiteSummary(BaseModel):
     name: str
     slug: str
     status: str
+    logo_url: str | None = None
+    logo_upload_configured: bool = False
     created_at: datetime
     updated_at: datetime
     published_at: datetime | None
@@ -63,19 +65,67 @@ class SiteDetails(SiteSummary):
     draft_data: dict[str, Any]
 
 
+def _site_summary(site: Site, *, role: str = "owner") -> SiteSummary:
+    return SiteSummary(
+        id=site.id,
+        name=site.name,
+        slug=site.slug,
+        status=site.status,
+        logo_url=site.logo_url,
+        logo_upload_configured=is_cloudinary_logo_configured(),
+        created_at=site.created_at,
+        updated_at=site.updated_at,
+        published_at=site.published_at,
+        my_role=role,
+    )
+
+
+def _site_details(site: Site, *, role: str = "owner") -> SiteDetails:
+    return SiteDetails(
+        id=site.id,
+        name=site.name,
+        slug=site.slug,
+        status=site.status,
+        logo_url=site.logo_url,
+        logo_upload_configured=is_cloudinary_logo_configured(),
+        created_at=site.created_at,
+        updated_at=site.updated_at,
+        published_at=site.published_at,
+        draft_data=site.draft_data,
+        my_role=role,
+    )
+
+
 class PublicSiteResponse(BaseModel):
     name: str
     slug: str
     data: dict[str, Any]
     published_at: datetime | None
+    collections: list[dict[str, Any]] = Field(default_factory=list)
 
 
-def _public_response(site: Site) -> PublicSiteResponse:
+def _public_response(site: Site, collections: list[SiteCollection] | None = None) -> PublicSiteResponse:
+    wallet_ready = site.fossapay_setup_status == "ready"
     return PublicSiteResponse(
         name=site.name,
         slug=site.slug,
         data=site.published_data or {},
         published_at=site.published_at,
+        collections=[
+            {
+                "name": collection.name,
+                "slug": collection.slug,
+                "description": collection.description,
+                "amount_ngn": collection.amount_ngn,
+                "fee_bearer": collection.fee_bearer,
+                "has_form": bool(collection.form_fields),
+                "form_field_count": len(collection.form_fields or []),
+                "historical_teller_enabled": bool(collection.historical_teller_enabled),
+                "online_checkout_ready": collection.status == "published" and wallet_ready,
+                "published_at": collection.published_at,
+            }
+            for collection in (collections or [])
+        ],
     )
 
 
@@ -90,19 +140,7 @@ async def list_sites(
     db: AsyncSession = Depends(get_session),
 ):
     rows = await list_manageable_sites(db, current_user)
-    return [
-        SiteSummary(
-            id=site.id,
-            name=site.name,
-            slug=site.slug,
-            status=site.status,
-            created_at=site.created_at,
-            updated_at=site.updated_at,
-            published_at=site.published_at,
-            my_role=role,
-        )
-        for site, role in rows
-    ]
+    return [_site_summary(site, role=role) for site, role in rows]
 
 
 @router.post(
@@ -115,13 +153,14 @@ async def create_site(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
-    return await site_service.create_site(
+    site = await site_service.create_site(
         db,
         current_user,
         name=payload.name,
         slug=payload.slug,
         template_id=payload.template_id,
     )
+    return _site_details(site, role="owner")
 
 
 @router.post("/sites/{site_id}/logo")
@@ -157,17 +196,7 @@ async def read_site(
     db: AsyncSession = Depends(get_session),
 ):
     site, role = await get_site_with_role(db, current_user, site_id, required_role="site_admin")
-    return SiteDetails(
-        id=site.id,
-        name=site.name,
-        slug=site.slug,
-        status=site.status,
-        created_at=site.created_at,
-        updated_at=site.updated_at,
-        published_at=site.published_at,
-        draft_data=site.draft_data,
-        my_role=role,
-    )
+    return _site_details(site, role=role)
 
 
 @router.patch("/sites/{site_id}", response_model=SiteDetails)
@@ -177,13 +206,14 @@ async def update_site(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
-    site, _ = await get_site_with_role(db, current_user, site_id, required_role="owner")
-    return await site_service.update_site(
+    site, role = await get_site_with_role(db, current_user, site_id, required_role="owner")
+    updated = await site_service.update_site(
         db,
         site,
         name=payload.name,
         slug=payload.slug,
     )
+    return _site_details(updated, role=role)
 
 
 @router.put("/sites/{site_id}/draft", response_model=SiteDetails)
@@ -193,8 +223,9 @@ async def save_draft(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
-    site = await site_service.get_owned_site(db, current_user, site_id)
-    return await site_service.save_site_draft(db, site, payload.data)
+    site, role = await get_site_with_role(db, current_user, site_id, required_role="site_admin")
+    updated = await site_service.save_site_draft(db, site, payload.data)
+    return _site_details(updated, role=role)
 
 
 @router.post("/sites/{site_id}/publish", response_model=SiteDetails)
@@ -203,8 +234,9 @@ async def publish_site(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
-    site = await site_service.get_owned_site(db, current_user, site_id)
-    return await site_service.publish_site(db, site)
+    site, role = await get_site_with_role(db, current_user, site_id, required_role="site_admin")
+    updated = await site_service.publish_site(db, site)
+    return _site_details(updated, role=role)
 
 
 @router.post("/sites/{site_id}/unpublish", response_model=SiteDetails)
@@ -213,8 +245,9 @@ async def unpublish_site(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
-    site = await site_service.get_owned_site(db, current_user, site_id)
-    return await site_service.unpublish_site(db, site)
+    site, role = await get_site_with_role(db, current_user, site_id, required_role="site_admin")
+    updated = await site_service.unpublish_site(db, site)
+    return _site_details(updated, role=role)
 
 
 @router.get("/sites/{site_id}/members")
@@ -290,4 +323,9 @@ async def read_public_site(
     db: AsyncSession = Depends(get_session),
 ):
     site = await site_service.get_public_site(db, slug)
-    return _public_response(site)
+    result = await db.execute(
+        select(SiteCollection)
+        .where(SiteCollection.site_id == site.id, SiteCollection.status == "published")
+        .order_by(desc(SiteCollection.published_at), desc(SiteCollection.created_at))
+    )
+    return _public_response(site, list(result.scalars().all()))

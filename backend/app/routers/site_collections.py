@@ -1173,6 +1173,7 @@ async def read_public_collection(
     return {
         "site_name": site.name,
         "site_slug": site.slug,
+        "site_logo_url": site.logo_url,
         "site_status": site.status,
         "name": collection.name,
         "slug": collection.slug,

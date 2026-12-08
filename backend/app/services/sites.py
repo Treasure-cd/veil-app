@@ -47,7 +47,9 @@ COMPONENT_PROPS = {
 }
 ROOT_PROPS = frozenset({"title", "backgroundColor", "textColor", "fontFamily", "pageWidth", "logoUrl"})
 COLOR_PROPS = frozenset({"backgroundColor", "textColor"})
-URL_PROPS = frozenset({"imageUrl", "url"})
+IMAGE_URL_PROPS = frozenset({"imageUrl", "logoUrl"})
+LINK_URL_PROPS = frozenset({"url"})
+FRAGMENT_LINK_PATTERN = re.compile(r"#[a-zA-Z][a-zA-Z0-9_-]{0,63}\Z")
 ENUM_PROPS = {
     "alignment": frozenset({"left", "center", "right"}),
     "spacing": frozenset({"compact", "comfortable", "spacious"}),
@@ -196,17 +198,21 @@ def _validate_props(props: dict[str, Any], allowed_props: frozenset[str]) -> Non
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="Colors must be CSS color names, hex values, or RGB values.",
             )
-        if key in URL_PROPS and value:
-            try:
-                parsed_url = urlsplit(value)
-                safe_url = (
-                    parsed_url.scheme in {"http", "https"}
-                    and bool(parsed_url.netloc)
-                    and parsed_url.username is None
-                    and parsed_url.password is None
-                )
-            except ValueError:
-                safe_url = False
+        if (key in IMAGE_URL_PROPS or key in LINK_URL_PROPS) and value:
+            candidate = value.strip()
+            if key in LINK_URL_PROPS and FRAGMENT_LINK_PATTERN.fullmatch(candidate):
+                safe_url = True
+            else:
+                try:
+                    parsed_url = urlsplit(candidate)
+                    safe_url = (
+                        parsed_url.scheme in {"http", "https"}
+                        and bool(parsed_url.netloc)
+                        and parsed_url.username is None
+                        and parsed_url.password is None
+                    )
+                except ValueError:
+                    safe_url = False
             if not safe_url:
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

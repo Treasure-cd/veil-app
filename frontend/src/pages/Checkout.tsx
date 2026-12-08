@@ -10,20 +10,25 @@ import {
   type BlockhashWithExpiryBlockHeight,
 } from '@solana/web3.js'
 import {
+  ArrowLeft,
   ArrowSquareOut,
   ArrowsClockwise,
   Bank,
   CheckCircle,
   Copy,
+  DownloadSimple,
   GlobeHemisphereWest,
+  Receipt,
   ShieldCheck,
   Wallet,
   WarningCircle,
 } from '@phosphor-icons/react'
-import { useParams } from 'react-router'
+import { Link, useParams } from 'react-router'
 import { truncateAddress } from '../lib/format'
 import { formatNgn } from '../lib/money'
+import { clearPendingCollectionCheckout } from '../lib/publicCollectionUx'
 import { api } from '../services/api'
+import { downloadMyReceiptPdf } from '../services/siteCollections'
 import { useAuth } from '../auth/useAuth'
 import { Button } from '../components/ui/Button'
 import { Money } from '../components/ui/Money'
@@ -81,6 +86,22 @@ interface InvoiceData {
   fiatPayout?: FiatPayment | { status: string; bankName?: string | null } | null
   pajOfframp?: PajOfframpOrder | null
   bankAccount?: MerchantBankAccount | null
+  siteCollection?: {
+    siteName: string
+    siteSlug: string
+    sitePublished: boolean
+    siteLogoUrl?: string | null
+    collectionName: string
+    collectionSlug: string
+    collectionPublished: boolean
+  } | null
+  collectionReceipt?: {
+    id?: string | null
+    receiptNumber: string
+    status: string
+    issuedAt?: string | null
+    canDownload: boolean
+  } | null
 }
 
 function quoteMatchesChoice(order: PajOfframpOrder | null, choice: string, customMint: string) {
@@ -218,6 +239,8 @@ export default function Checkout() {
   const [pendingConnect, setPendingConnect] = useState(false)
   const [connectError, setConnectError] = useState<string | null>(null)
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null)
+  const [receiptDownloading, setReceiptDownloading] = useState(false)
+  const [receiptDownloadError, setReceiptDownloadError] = useState<string | null>(null)
 
   useEffect(() => {
     let active = true
@@ -280,6 +303,31 @@ export default function Checkout() {
   const fiatCheckoutStatus = invoice?.fiatCheckout?.status
   const pajOrderId = invoice?.pajOfframp?.id
   const pajOrderStatus = invoice?.pajOfframp?.status
+  const siteCollection = invoice?.siteCollection ?? null
+  const collectionReceipt = invoice?.collectionReceipt ?? null
+
+  useEffect(() => {
+    if (!siteCollection || !invoiceStatus) return
+    if (invoiceStatus !== 'created') {
+      clearPendingCollectionCheckout(siteCollection.siteSlug, siteCollection.collectionSlug)
+    }
+  }, [siteCollection, invoiceStatus])
+
+  async function handleDownloadCollectionReceipt() {
+    if (!collectionReceipt?.id) return
+    setReceiptDownloading(true)
+    setReceiptDownloadError(null)
+    try {
+      await downloadMyReceiptPdf(
+        collectionReceipt.id,
+        `${collectionReceipt.receiptNumber || collectionReceipt.id}.pdf`,
+      )
+    } catch (err) {
+      setReceiptDownloadError(err instanceof Error ? err.message : 'Could not download receipt PDF.')
+    } finally {
+      setReceiptDownloading(false)
+    }
+  }
 
   const handleReconcileFiat = useCallback(async () => {
     if (!invoiceId) return
@@ -947,6 +995,57 @@ export default function Checkout() {
             View on Solana Explorer <ArrowSquareOut size={16} />
           </a>
         )}
+        {siteCollection && (
+          <div className="mt-5 space-y-3 rounded-card border border-primary/15 bg-background p-4 text-left">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary">
+                  <Receipt size={15} aria-hidden="true" />
+                  {collectionReceipt ? `Receipt #${collectionReceipt.receiptNumber}` : 'Official receipt'}
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-foreground/65">
+                  {collectionReceipt?.canDownload && collectionReceipt.id
+                    ? `Issued for ${siteCollection.siteName} · ${siteCollection.collectionName}. Download your PDF copy below or access it anytime in My Collections.`
+                    : `Your payment for ${siteCollection.siteName} · ${siteCollection.collectionName} is confirmed. Sign in to My Collections with your wallet, email, or linked WhatsApp identity to view and download your official receipt PDF.`}
+                </p>
+              </div>
+            </div>
+            {receiptDownloadError && (
+              <p role="alert" className="text-xs text-red-700 dark:text-red-300">{receiptDownloadError}</p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              {collectionReceipt?.canDownload && collectionReceipt.id && (
+                <Button
+                  size="sm"
+                  loading={receiptDownloading}
+                  leftIcon={<DownloadSimple size={14} />}
+                  onClick={() => void handleDownloadCollectionReceipt()}
+                >
+                  Download PDF receipt
+                </Button>
+              )}
+              <Link
+                to="/my-collections"
+                className={`inline-flex h-8 items-center gap-1.5 rounded-sm px-3 text-xs font-medium transition-colors ${
+                  collectionReceipt?.canDownload && collectionReceipt.id
+                    ? 'border border-primary/20 text-primary hover:bg-primary/5'
+                    : 'bg-primary-action text-white hover:bg-primary-action-hover'
+                }`}
+              >
+                <Receipt size={14} aria-hidden="true" />
+                {collectionReceipt?.canDownload && collectionReceipt.id ? 'View all receipts' : 'View & download receipt'}
+              </Link>
+              {siteCollection.sitePublished && (
+                <Link
+                  to={`/${siteCollection.siteSlug}`}
+                  className="inline-flex h-8 items-center gap-1 rounded-sm border border-primary/20 px-3 text-xs font-medium text-primary hover:bg-primary/5"
+                >
+                  <ArrowLeft size={13} aria-hidden="true" /> Back to {siteCollection.siteName}
+                </Link>
+              )}
+            </div>
+          </div>
+        )}
         <p className="mt-6 rounded-card bg-background px-4 py-3 text-xs text-foreground/55">
           {paidByFiat
             ? 'This NGN bank transfer has been verified by FossaPay. You can safely close this page.'
@@ -1017,8 +1116,30 @@ export default function Checkout() {
       <CheckoutFrame>
         <WarningCircle size={42} className="mx-auto text-amber-500" weight="fill" />
         <h1 className="mt-4 text-2xl font-semibold text-primary">Payment link cancelled</h1>
-        <p className="mt-2 text-sm text-foreground/65">This payment request is no longer accepting payments. Ask the merchant for a new link.</p>
+        <p className="mt-2 text-sm text-foreground/65">
+          {siteCollection
+            ? 'This payment attempt was cancelled. You can return to the collection page to start a fresh payment.'
+            : 'This payment request is no longer accepting payments. Ask the merchant for a new link.'}
+        </p>
         <Money amountNgn={invoice.amount_ngn} tokenAmount={displayAmount} token={token.symbol} className="mx-auto mt-4" primaryClassName="text-xl font-semibold text-primary" />
+        {siteCollection && (
+          <div className="mt-5 flex flex-wrap justify-center gap-2">
+            <Link
+              to={`/${siteCollection.siteSlug}/collections/${siteCollection.collectionSlug}`}
+              className="inline-flex h-10 items-center rounded-sm bg-primary-action px-4 text-sm font-medium text-white hover:bg-primary-action-hover"
+            >
+              Return to {siteCollection.collectionName}
+            </Link>
+            {siteCollection.sitePublished && (
+              <Link
+                to={`/${siteCollection.siteSlug}`}
+                className="inline-flex h-10 items-center rounded-sm border border-primary/20 px-4 text-sm font-medium text-primary hover:bg-primary/5"
+              >
+                Back to {siteCollection.siteName}
+              </Link>
+            )}
+          </div>
+        )}
       </CheckoutFrame>
     )
   }
@@ -1028,8 +1149,30 @@ export default function Checkout() {
       <CheckoutFrame>
         <WarningCircle size={42} className="mx-auto text-amber-500" weight="fill" />
         <h1 className="mt-4 text-2xl font-semibold text-primary">Quote expired</h1>
-        <p className="mt-2 text-sm text-foreground/65">This 30-minute payment quote has expired. Ask the merchant for a new payment link.</p>
+        <p className="mt-2 text-sm text-foreground/65">
+          {siteCollection
+            ? 'This 30-minute payment session expired before settlement. Return to the collection page to generate a fresh checkout.'
+            : 'This 30-minute payment quote has expired. Ask the merchant for a new payment link.'}
+        </p>
         <Money amountNgn={invoice.amount_ngn} tokenAmount={displayAmount} token={token.symbol} className="mx-auto mt-4" primaryClassName="text-xl font-semibold text-primary" />
+        {siteCollection && (
+          <div className="mt-5 flex flex-wrap justify-center gap-2">
+            <Link
+              to={`/${siteCollection.siteSlug}/collections/${siteCollection.collectionSlug}`}
+              className="inline-flex h-10 items-center rounded-sm bg-primary-action px-4 text-sm font-medium text-white hover:bg-primary-action-hover"
+            >
+              Start a fresh payment
+            </Link>
+            {siteCollection.sitePublished && (
+              <Link
+                to={`/${siteCollection.siteSlug}`}
+                className="inline-flex h-10 items-center rounded-sm border border-primary/20 px-4 text-sm font-medium text-primary hover:bg-primary/5"
+              >
+                Back to {siteCollection.siteName}
+              </Link>
+            )}
+          </div>
+        )}
       </CheckoutFrame>
     )
   }
@@ -1048,6 +1191,23 @@ export default function Checkout() {
 
   return (
     <CheckoutFrame>
+      {siteCollection && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-primary/10 pb-3 text-left text-xs">
+          <Link
+            to={`/${siteCollection.siteSlug}/collections/${siteCollection.collectionSlug}`}
+            className="inline-flex items-center gap-1.5 font-medium text-foreground/70 hover:text-primary"
+          >
+            <ArrowLeft size={14} aria-hidden="true" />
+            {siteCollection.siteLogoUrl && (
+              <img src={siteCollection.siteLogoUrl} alt="" className="max-h-5 max-w-16 object-contain" />
+            )}
+            <span>{siteCollection.siteName}</span>
+          </Link>
+          <Link to="/my-collections" className="text-foreground/55 underline hover:text-primary">
+            Receipts
+          </Link>
+        </div>
+      )}
       <div className="mx-auto flex size-12 items-center justify-center rounded-full bg-primary/10 text-primary">
         {payMethod === 'bank' ? <Bank size={24} weight="fill" /> : <Wallet size={24} weight="fill" />}
       </div>

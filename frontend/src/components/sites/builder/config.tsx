@@ -1,4 +1,5 @@
 import type { Config, Data } from '@puckeditor/core'
+import { safeSiteLinkUrl } from '../../../lib/publicCollectionUx'
 
 type Alignment = 'left' | 'center' | 'right'
 type Spacing = 'compact' | 'comfortable' | 'spacious'
@@ -178,7 +179,7 @@ export const siteConfig: Config<SiteComponents, SiteRootProps> = {
                 ? 'monospace'
                 : 'system-ui, sans-serif',
         }}
-        className="min-h-screen"
+        className="w-full"
       >
         <div
           className="mx-auto w-full px-5 sm:px-8"
@@ -361,19 +362,23 @@ export const siteConfig: Config<SiteComponents, SiteRootProps> = {
         caption: '',
         width: 'large',
       },
-      render: ({ imageUrl, alt, caption, width }: ImageBlockProps) => (
-        <figure
-          className="mx-auto px-6 py-6 sm:px-10"
-          style={{
-            maxWidth: width === 'small' ? '32rem' : width === 'medium' ? '48rem' : '100%',
-          }}
-        >
-          <div className="overflow-hidden rounded-lg">
-            <Image imageUrl={imageUrl} alt={alt} />
-          </div>
-          {caption && <figcaption className="mt-3 text-center text-sm opacity-60">{caption}</figcaption>}
-        </figure>
-      ),
+      render: ({ imageUrl, alt, caption, width }: ImageBlockProps) => {
+        const src = safeWebUrl(imageUrl)
+        if (!src) return <></>
+        return (
+          <figure
+            className="mx-auto px-6 py-6 sm:px-10"
+            style={{
+              maxWidth: width === 'small' ? '32rem' : width === 'medium' ? '48rem' : '100%',
+            }}
+          >
+            <div className="overflow-hidden rounded-lg">
+              <Image imageUrl={src} alt={alt} />
+            </div>
+            {caption && !/in the editor/i.test(caption) && <figcaption className="mt-3 text-center text-sm opacity-60">{caption}</figcaption>}
+          </figure>
+        )
+      },
     },
     ButtonBlock: {
       label: 'Button',
@@ -400,26 +405,29 @@ export const siteConfig: Config<SiteComponents, SiteRootProps> = {
         alignment: 'left',
       },
       render: ({ label, url, backgroundColor, textColor, alignment }: ButtonBlockProps) => {
-        const href = safeWebUrl(url)
-        const button = (
-          <span
-            className="inline-flex min-h-12 items-center justify-center rounded px-6 py-3 text-sm font-medium"
-            style={{
-              backgroundColor: color(backgroundColor, '#202020'),
-              color: color(textColor, '#ffffff'),
-            }}
-          >
-            {label}
-          </span>
-        )
+        const link = safeSiteLinkUrl(url)
+        const buttonClass =
+          'inline-flex min-h-12 items-center justify-center rounded px-6 py-3 text-sm font-medium transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900'
+        const buttonStyle = {
+          backgroundColor: color(backgroundColor, '#202020'),
+          color: color(textColor, '#ffffff'),
+        }
         return (
           <div className="px-6 py-4 sm:px-10" style={{ textAlign: alignments[alignment] as Alignment }}>
-            {href ? (
-              <a href={href} target="_blank" rel="noopener noreferrer">
-                {button}
+            {link ? (
+              <a
+                href={link.href}
+                target={link.external ? '_blank' : undefined}
+                rel={link.external ? 'noopener noreferrer' : undefined}
+                className={buttonClass}
+                style={buttonStyle}
+              >
+                {label}
               </a>
             ) : (
-              button
+              <span className={buttonClass} style={buttonStyle}>
+                {label}
+              </span>
             )}
           </div>
         )

@@ -30,8 +30,9 @@ from app.models.payment import (
     utc_now,
 )
 from app.models.site import Site
-from app.models.site_collection import SiteCollection, SiteCollectionSubmission
+from app.models.site_collection import SiteCollection, SiteCollectionReceipt, SiteCollectionSubmission
 from app.models.user import User
+from app.models.whatsapp import WhatsAppLink
 from app.routers.dependencies import get_current_user, get_optional_user
 from app.services.pajcash import PAJ_SOLANA_TOKENS, PajCashError, PajCashService
 from app.services.payment import FossaPayError, FossaPayService
@@ -893,6 +894,66 @@ async def _reconcile_intent_all_rails(
     )
     return intent, fiat_checkout, paj_offramp, fiat_payout, bank_account
 
+async def _collection_context_for_intent(
+    db: AsyncSession,
+    intent: PaymentIntent,
+    current_user: Optional[User],
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    if intent.site_collection_id is None:
+        return None, None
+    site_collection_ctx: dict[str, Any] | None = None
+    collection_receipt_ctx: dict[str, Any] | None = None
+    collection = await db.get(SiteCollection, intent.site_collection_id)
+    site = await db.get(Site, collection.site_id) if collection is not None else None
+    if collection is not None and site is not None:
+        site_collection_ctx = {
+            "siteName": site.name,
+            "siteSlug": site.slug,
+            "sitePublished": site.status == "published",
+            "siteLogoUrl": site.logo_url,
+            "collectionName": collection.name,
+            "collectionSlug": collection.slug,
+            "collectionPublished": collection.status == "published",
+        }
+    if intent.status in ("funded", "claimed"):
+        receipt = (
+            await db.execute(
+                select(SiteCollectionReceipt).where(
+                    SiteCollectionReceipt.payment_intent_id == intent.id
+                )
+            )
+        ).scalars().first()
+        if receipt is not None:
+            can_download = False
+            if current_user is not None:
+                if receipt.payer_user_id == current_user.id:
+                    can_download = True
+                elif (
+                    current_user.email
+                    and receipt.payer_email
+                    and receipt.payer_email.lower() == current_user.email.lower()
+                ):
+                    can_download = True
+                elif receipt.payer_phone_e164:
+                    linked = (
+                        await db.execute(
+                            select(WhatsAppLink.id).where(
+                                WhatsAppLink.merchant_id == current_user.id,
+                                WhatsAppLink.phone_e164 == receipt.payer_phone_e164,
+                            )
+                        )
+                    ).first()
+                    can_download = linked is not None
+            collection_receipt_ctx = {
+                "id": str(receipt.id) if can_download else None,
+                "receiptNumber": receipt.receipt_number,
+                "status": receipt.status,
+                "issuedAt": _utc_iso(receipt.issued_at),
+                "canDownload": can_download,
+            }
+    return site_collection_ctx, collection_receipt_ctx
+
+
 def format_intent(
     intent: PaymentIntent,
     is_owner: bool = True,
@@ -900,6 +961,8 @@ def format_intent(
     paj_offramp: PajOfframpOrder | None = None,
     bank_account: MerchantBankAccount | None = None,
     fiat_payout: FiatPayment | None = None,
+    site_collection: dict[str, Any] | None = None,
+    collection_receipt: dict[str, Any] | None = None,
 ) -> dict:
     data = {
         "id": str(intent.id),
@@ -942,6 +1005,8 @@ def format_intent(
                 else None
             )
         ),
+        "siteCollection": site_collection,
+        "collectionReceipt": collection_receipt,
     }
     if intent.receive_mode != "private":
         data["fundSignature"] = intent.fund_signature
@@ -1496,6 +1561,9 @@ async def get_intent(
         else None
     )
     is_owner = current_user is not None and intent.user_id == current_user.id
+    site_collection_ctx, collection_receipt_ctx = await _collection_context_for_intent(
+        db, intent, current_user
+    )
     return format_intent(
         intent,
         is_owner=is_owner,
@@ -1503,6 +1571,8 @@ async def get_intent(
         paj_offramp=paj_offramp,
         bank_account=bank_account,
         fiat_payout=fiat_payout,
+        site_collection=site_collection_ctx,
+        collection_receipt=collection_receipt_ctx,
     )
 
 
@@ -1761,6 +1831,9 @@ async def reconcile_intent(
         await _reconcile_intent_all_rails(db, intent)
     )
     is_owner = current_user is not None and intent.user_id == current_user.id
+    site_collection_ctx, collection_receipt_ctx = await _collection_context_for_intent(
+        db, intent, current_user
+    )
     return format_intent(
         intent,
         is_owner=is_owner,
@@ -1768,6 +1841,8 @@ async def reconcile_intent(
         paj_offramp=paj_offramp,
         bank_account=bank_account,
         fiat_payout=fiat_payout,
+        site_collection=site_collection_ctx,
+        collection_receipt=collection_receipt_ctx,
     )
 
 

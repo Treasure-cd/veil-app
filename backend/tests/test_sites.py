@@ -182,6 +182,130 @@ class SiteRoutesTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(response.status_code, 422)
 
+    def test_all_starter_templates_can_save_and_publish_with_section_anchors(self) -> None:
+        templates_res = self.client.get("/v1/site-templates")
+        self.assertEqual(templates_res.status_code, 200)
+        templates = templates_res.json()
+        self.assertGreaterEqual(len(templates), 4)
+
+        for template in templates:
+            with self.subTest(template_id=template["id"]):
+                created = self.client.post(
+                    "/v1/sites",
+                    json={
+                        "name": f"Site {template['id']}",
+                        "slug": f"starter-{template['id']}",
+                        "template_id": template["id"],
+                    },
+                    headers=self.owner_headers,
+                )
+                self.assertEqual(created.status_code, 201, created.text)
+                body = created.json()
+                self.assertIn("logo_upload_configured", body)
+                self.assertIsNone(body["logo_url"])
+
+                saved = self.client.put(
+                    f"/v1/sites/{body['id']}/draft",
+                    json={"data": body["draft_data"]},
+                    headers=self.owner_headers,
+                )
+                self.assertEqual(saved.status_code, 200, saved.text)
+
+                published = self.client.post(
+                    f"/v1/sites/{body['id']}/publish",
+                    headers=self.owner_headers,
+                )
+                self.assertEqual(published.status_code, 200, published.text)
+
+                public = self.client.get(f"/v1/public/sites/starter-{template['id']}")
+                self.assertEqual(public.status_code, 200, public.text)
+                self.assertEqual(public.json()["collections"], [])
+
+        # Reject unsafe fragment or javascript logoUrl
+        site = self.create_site("anchor-validation-site")
+        for bad_data in (
+            {
+                "root": {"props": {"logoUrl": "javascript:alert(1)"}},
+                "content": [],
+            },
+            {
+                "root": {"props": {}},
+                "content": [{"type": "ButtonBlock", "props": {"url": "#bad anchor"}}],
+            },
+        ):
+            res = self.client.put(
+                f"/v1/sites/{site['id']}/draft",
+                json={"data": bad_data},
+                headers=self.owner_headers,
+            )
+            self.assertEqual(res.status_code, 422)
+
+    async def test_public_site_enriches_published_collections_and_hides_drafts(self) -> None:
+        from uuid import UUID
+        from app.models.site import Site
+        from app.models.site_collection import SiteCollection
+
+        site = self.create_site("directory-meta-site")
+        self.assertEqual(
+            self.client.post(f"/v1/sites/{site['id']}/publish", headers=self.owner_headers).status_code,
+            200,
+        )
+        async with self.session_factory() as db:
+            db_site = await db.get(Site, UUID(site["id"]))
+            assert db_site is not None
+            db_site.fossapay_setup_status = "ready"
+            db_site.fossapay_split_code = "SPL_TEST"
+            db.add(db_site)
+            db.add_all(
+                [
+                    SiteCollection(
+                        site_id=db_site.id,
+                        name="Quick Dues",
+                        slug="quick-dues",
+                        description="No form required",
+                        amount_ngn=5000,
+                        fee_bearer="merchant",
+                        historical_teller_enabled=False,
+                        form_fields=[],
+                        status="published",
+                    ),
+                    SiteCollection(
+                        site_id=db_site.id,
+                        name="Department Registration",
+                        slug="dept-reg",
+                        description="Includes student fields",
+                        amount_ngn=12000,
+                        fee_bearer="customer",
+                        historical_teller_enabled=True,
+                        form_fields=[
+                            {"id": "full_name", "label": "Full name", "type": "text", "required": True, "options": []}
+                        ],
+                        status="published",
+                    ),
+                    SiteCollection(
+                        site_id=db_site.id,
+                        name="Secret Draft",
+                        slug="secret-draft",
+                        amount_ngn=9999,
+                        form_fields=[],
+                        status="draft",
+                    ),
+                ]
+            )
+            await db.commit()
+
+        public = self.client.get("/v1/public/sites/directory-meta-site")
+        self.assertEqual(public.status_code, 200, public.text)
+        collections = {item["slug"]: item for item in public.json()["collections"]}
+        self.assertEqual(set(collections), {"quick-dues", "dept-reg"})
+        self.assertFalse(collections["quick-dues"]["has_form"])
+        self.assertEqual(collections["quick-dues"]["form_field_count"], 0)
+        self.assertEqual(collections["quick-dues"]["fee_bearer"], "merchant")
+        self.assertTrue(collections["quick-dues"]["online_checkout_ready"])
+        self.assertTrue(collections["dept-reg"]["has_form"])
+        self.assertEqual(collections["dept-reg"]["form_field_count"], 1)
+        self.assertTrue(collections["dept-reg"]["historical_teller_enabled"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -423,6 +423,77 @@ class SiteCollectionRoutesTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(invalid_form.status_code, 422)
 
+    async def test_checkout_intent_includes_safe_site_collection_and_receipt_context(self):
+        from uuid import UUID
+        from app.models.site_collection import SiteCollectionReceipt
+
+        self.setup_wallet()
+        self.assertEqual(
+            self.client.post(f"/v1/sites/{self.site['id']}/publish", headers=self.owner_headers).status_code,
+            200,
+        )
+        collection = self.create_collection()
+        self.assertEqual(
+            self.client.post(
+                f"/v1/sites/{self.site['id']}/collections/{collection['id']}/publish",
+                headers=self.owner_headers,
+            ).status_code,
+            200,
+        )
+
+        async with self.session_factory() as db:
+            intent = PaymentIntent(
+                user_id=self.owner.id,
+                merchant_ref="site-collection:test",
+                mint="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                amount_atomic="25000000",
+                amount_ngn="25000",
+                site_collection_id=UUID(collection["id"]),
+                recipient_address=self.owner.address,
+                receive_mode="public",
+                settlement_target="crypto",
+                source="site_collection",
+                memo=collection["name"],
+                status="funded",
+            )
+            db.add(intent)
+            await db.flush()
+            receipt = SiteCollectionReceipt(
+                site_id=UUID(self.site["id"]),
+                collection_id=UUID(collection["id"]),
+                payment_intent_id=intent.id,
+                source_type="online_checkout",
+                receipt_number="RCP-STUDIO-20261208-ABC123",
+                payer_user_id=self.other.id,
+                payer_name="Adaeze Okafor",
+                payer_email="adaeze@example.com",
+                amount_ngn=25000,
+                rendered_html="<p>Receipt</p>",
+            )
+            db.add(receipt)
+            await db.commit()
+            intent_id = str(intent.id)
+            receipt_id = str(receipt.id)
+
+        # Unauthenticated viewer sees collection context and receipt number, NOT download ID or payer PII
+        guest = self.client.get(f"/v1/payments/intents/{intent_id}")
+        self.assertEqual(guest.status_code, 200, guest.text)
+        guest_body = guest.json()
+        self.assertEqual(guest_body["siteCollection"]["siteSlug"], self.site["slug"])
+        self.assertEqual(guest_body["siteCollection"]["collectionSlug"], collection["slug"])
+        self.assertTrue(guest_body["siteCollection"]["sitePublished"])
+        self.assertEqual(guest_body["collectionReceipt"]["receiptNumber"], "RCP-STUDIO-20261208-ABC123")
+        self.assertFalse(guest_body["collectionReceipt"]["canDownload"])
+        self.assertIsNone(guest_body["collectionReceipt"]["id"])
+        self.assertNotIn("payerName", guest_body["collectionReceipt"])
+
+        # Authenticated payer who owns the receipt gets direct download ID
+        payer = self.client.get(f"/v1/payments/intents/{intent_id}", headers=self.other_headers)
+        self.assertEqual(payer.status_code, 200, payer.text)
+        payer_body = payer.json()
+        self.assertTrue(payer_body["collectionReceipt"]["canDownload"])
+        self.assertEqual(payer_body["collectionReceipt"]["id"], receipt_id)
+
 
 if __name__ == "__main__":
     unittest.main()

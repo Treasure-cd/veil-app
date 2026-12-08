@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router'
-import { ArrowSquareOut, Clipboard, DownloadSimple, Plus, Trash } from '@phosphor-icons/react'
+import { ArrowSquareOut, ChatCircle, Check, Clipboard, DownloadSimple, Plus, Trash } from '@phosphor-icons/react'
 import { Button } from '../components/ui/Button'
 import { ReceiptTemplatesPanel } from '../components/sites/ReceiptTemplatesPanel'
 import { SiteMembersPanel } from '../components/sites/SiteMembersPanel'
 import { TellerReviewPanel } from '../components/sites/TellerReviewPanel'
+import { buildWhatsAppCollectionShareUrl } from '../lib/publicCollectionUx'
 import { slugifySiteName } from '../lib/siteSlug'
 import { getSite, type Site } from '../services/sites'
 import {
@@ -105,6 +106,8 @@ export default function SiteCollections() {
   const [settingUpWallet, setSettingUpWallet] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [copiedCollectionId, setCopiedCollectionId] = useState<string | null>(null)
+  const [copiedWaId, setCopiedWaId] = useState<string | null>(null)
 
   const publicBase = useMemo(() => {
     if (!site) return ''
@@ -262,10 +265,25 @@ export default function SiteCollections() {
   async function copyLink(collection: SiteCollection) {
     try {
       await navigator.clipboard.writeText(`${publicBase}${collection.slug}`)
-      setNotice('Collection link copied. Paste it into a Button URL in your site editor.')
+      setCopiedCollectionId(collection.id)
+      window.setTimeout(() => setCopiedCollectionId((current) => (current === collection.id ? null : current)), 2200)
+      setNotice('Collection link copied. Published collections also appear automatically on your public site.')
       setError(null)
     } catch {
       setError('Could not copy the collection link. Select and copy the URL shown on the card.')
+    }
+  }
+
+  async function copyWhatsAppCommand(collection: SiteCollection) {
+    if (!site) return
+    try {
+      await navigator.clipboard.writeText(`pay ${site.slug}/${collection.slug}`)
+      setCopiedWaId(collection.id)
+      window.setTimeout(() => setCopiedWaId((current) => (current === collection.id ? null : current)), 2200)
+      setNotice(`WhatsApp command copied: pay ${site.slug}/${collection.slug}`)
+      setError(null)
+    } catch {
+      setError('Could not copy the WhatsApp command.')
     }
   }
 
@@ -286,7 +304,7 @@ export default function SiteCollections() {
   }
 
   return (
-    <div className="space-y-8">
+    <div className="flex flex-col gap-8">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <Link to="/sites" className="text-sm text-foreground/55 hover:text-primary">← Your sites</Link>
@@ -299,12 +317,20 @@ export default function SiteCollections() {
           </p>
         </div>
         {site && (
-          <Link
-            to={`/sites/${site.id}/edit`}
-            className="inline-flex h-9 items-center gap-2 rounded-sm border border-primary/20 px-3 text-sm font-medium text-primary hover:bg-primary/5"
-          >
-            Edit site <ArrowSquareOut size={15} />
-          </Link>
+          <div className="flex flex-wrap gap-2">
+            <a
+              href="#create-collection"
+              className="inline-flex h-9 items-center rounded-sm bg-primary-action px-3 text-sm font-medium text-white hover:bg-primary-action-hover"
+            >
+              New collection <Plus size={15} className="ml-1" />
+            </a>
+            <Link
+              to={`/sites/${site.id}/edit`}
+              className="inline-flex h-9 items-center gap-2 rounded-sm border border-primary/20 px-3 text-sm font-medium text-primary hover:bg-primary/5"
+            >
+              Edit site <ArrowSquareOut size={15} />
+            </Link>
+          </div>
         )}
       </header>
 
@@ -342,7 +368,7 @@ export default function SiteCollections() {
 
       {activeTab === 'collections' && (
       <>
-      <section className="rounded-panel border border-primary/10 bg-surface p-5 sm:p-7">
+      <section id="site-wallet-setup" className="order-3 scroll-mt-6 rounded-panel border border-primary/10 bg-surface p-5 sm:p-7">
         <h2 className="font-semibold text-primary">Site FossaPay wallet</h2>
         {loading ? (
           <p role="status" className="mt-3 text-sm text-foreground/55">Loading wallet status…</p>
@@ -438,7 +464,7 @@ export default function SiteCollections() {
         )}
       </section>
 
-      <section className="rounded-panel border border-primary/10 bg-surface p-5 sm:p-7">
+      <section id="create-collection" className="order-1 rounded-panel border border-primary/10 bg-surface p-5 sm:p-7 scroll-mt-6">
         <h2 className="font-semibold text-primary">Create a collection</h2>
         <p className="mt-1 text-sm text-foreground/55">
           Add member details or custom fields. Form responses are saved with each payment for your review.
@@ -610,7 +636,7 @@ export default function SiteCollections() {
       {notice && <p role="status" className="text-sm text-emerald-700 dark:text-emerald-300">{notice}</p>}
       {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}
 
-      <section>
+      <section className="order-2">
         <div className="mb-4 flex items-center justify-between gap-4">
           <h2 className="text-lg font-semibold text-primary">Collections</h2>
           <span className="text-xs text-foreground/45">{collections.length} total</span>
@@ -628,36 +654,95 @@ export default function SiteCollections() {
             {collections.map((collection) => {
               const publicUrl = `${publicBase}${collection.slug}`
               const rows = submissions[collection.id]
+              const onlineReady = collection.status === 'published' && wallet?.status === 'ready'
+              const walletReady = wallet?.status === 'ready'
+              const whatsappShareUrl = site
+                ? buildWhatsAppCollectionShareUrl({
+                    siteName: site.name,
+                    collectionName: collection.name,
+                    amountNgn: collection.amount_ngn,
+                    publicUrl,
+                    siteSlug: site.slug,
+                    collectionSlug: collection.slug,
+                  })
+                : '#'
               return (
                 <li key={collection.id} className="rounded-panel border border-primary/10 bg-surface p-5">
                   <div className="flex flex-wrap items-start justify-between gap-4">
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <h3 className="font-semibold text-primary">{collection.name}</h3>
                         <span className={[
-                          'rounded-pill px-2.5 py-1 text-xs font-medium',
+                          'rounded-pill px-2.5 py-0.5 text-xs font-medium',
                           collection.status === 'published'
                             ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300'
-                            : 'bg-foreground/5 text-foreground/60',
+                            : 'bg-foreground/5 text-foreground/65',
                         ].join(' ')}>
                           {collection.status === 'published' ? 'Published' : 'Draft'}
                         </span>
+                        <span className={[
+                          'rounded-pill px-2.5 py-0.5 text-[11px] font-medium',
+                          onlineReady
+                            ? 'bg-emerald-50 text-emerald-800 ring-1 ring-inset ring-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-500/30'
+                            : walletReady
+                              ? 'bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/30'
+                              : 'bg-red-50 text-red-700 ring-1 ring-inset ring-red-200 dark:bg-red-500/10 dark:text-red-300 dark:ring-red-500/30',
+                        ].join(' ')}>
+                          {onlineReady
+                            ? 'Online checkout ready'
+                            : walletReady
+                              ? 'Ready to publish'
+                              : 'Wallet setup needed'}
+                        </span>
+                        <span className="rounded-pill bg-primary/5 px-2.5 py-0.5 text-[11px] font-medium text-foreground/70">
+                          {collection.form_fields.length > 0
+                            ? `Custom form · ${collection.form_fields.length} ${collection.form_fields.length === 1 ? 'field' : 'fields'}`
+                            : 'No form · direct checkout'}
+                        </span>
+                        {collection.historical_teller_enabled && (
+                          <span className="rounded-pill bg-sky-100 px-2.5 py-0.5 text-[11px] font-medium text-sky-900 dark:bg-sky-500/15 dark:text-sky-300">
+                            Historical teller enabled
+                          </span>
+                        )}
                       </div>
-                      <p className="mt-1 text-sm text-foreground/55">{formatNgn(collection.amount_ngn)} per payer</p>
-                      <p className="mt-2 break-all text-xs text-foreground/45">{publicUrl}</p>
+                      <p className="mt-1.5 text-sm text-foreground/55">{formatNgn(collection.amount_ngn)} per payer</p>
+                      <p className="mt-1.5 break-all text-xs text-foreground/45">{publicUrl}</p>
                     </div>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Button type="button" variant="secondary" onClick={() => void copyLink(collection)}>
-                        <Clipboard size={15} /> Copy link
+                        {copiedCollectionId === collection.id ? (
+                          <><Check size={15} /> Copied!</>
+                        ) : (
+                          <><Clipboard size={15} /> Copy link</>
+                        )}
                       </Button>
+                      {site && (
+                        <>
+                          <a
+                            href={whatsappShareUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex h-9 items-center gap-1.5 rounded-sm border border-primary/20 px-3 text-xs font-medium text-primary hover:bg-primary/5"
+                          >
+                            <ChatCircle size={15} /> Share on WhatsApp
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => void copyWhatsAppCommand(collection)}
+                            className="inline-flex h-9 items-center gap-1 rounded-sm border border-primary/20 px-3 text-xs font-medium text-primary hover:bg-primary/5"
+                          >
+                            {copiedWaId === collection.id ? 'Cmd copied!' : 'Copy WA cmd'}
+                          </button>
+                        </>
+                      )}
                       <Button
                         type="button"
-                        disabled={collection.status !== 'published' && wallet?.status !== 'ready'}
+                        disabled={collection.status !== 'published' && !walletReady}
                         onClick={() => void togglePublished(collection)}
                       >
                         {collection.status === 'published' ? 'Unpublish' : 'Publish'}
                       </Button>
-                      {collection.status === 'published' && (
+                      {(collection.status === 'published' || collection.historical_teller_enabled) && (
                         <a
                           href={`/${site?.slug}/collections/${collection.slug}`}
                           target="_blank"
@@ -670,8 +755,16 @@ export default function SiteCollections() {
                       )}
                     </div>
                   </div>
+                  {!walletReady && collection.status !== 'published' && (
+                    <p className="mt-3 rounded-sm border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/35 dark:text-amber-200">
+                      Finish setting up the site FossaPay wallet before publishing for online checkout.{' '}
+                      <a href="#site-wallet-setup" className="font-semibold underline underline-offset-2">
+                        Go to wallet setup ↓
+                      </a>
+                    </p>
+                  )}
                   <p className="mt-3 text-xs text-foreground/45">
-                    To add this to your page, paste its URL into a Button block in the site editor.
+                    Published collections appear automatically in the Collections section on your public site. Share this link directly when you need to send someone to this collection.
                   </p>
                   <div className="mt-4 flex flex-wrap items-center gap-4 rounded-sm border border-primary/10 bg-background/60 px-3 py-2.5 text-xs">
                     <label className="flex items-center gap-2 font-medium text-foreground/75">

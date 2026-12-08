@@ -38,6 +38,14 @@ def _detect_logo_mime(data: bytes) -> str:
     return mime
 
 
+def is_cloudinary_logo_configured() -> bool:
+    return bool(
+        (settings.CLOUDINARY_CLOUD_NAME or "").strip()
+        and (settings.CLOUDINARY_API_KEY or "").strip()
+        and (settings.CLOUDINARY_API_SECRET or "").strip()
+    )
+
+
 class CloudinarySiteAssetStorage:
     """Upload public brand assets; site logos are intended for public page rendering."""
 
@@ -46,7 +54,7 @@ class CloudinarySiteAssetStorage:
         cloud_name = (settings.CLOUDINARY_CLOUD_NAME or "").strip()
         api_key = (settings.CLOUDINARY_API_KEY or "").strip()
         api_secret = (settings.CLOUDINARY_API_SECRET or "").strip()
-        if not (cloud_name and api_key and api_secret):
+        if not is_cloudinary_logo_configured():
             raise HTTPException(status_code=503, detail="Site logo storage (Cloudinary) is not configured.")
         mime = _detect_logo_mime(data)
         timestamp = str(int(time.time()))

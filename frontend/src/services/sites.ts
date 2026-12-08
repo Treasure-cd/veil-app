@@ -6,6 +6,8 @@ export interface SiteSummary {
   name: string
   slug: string
   status: 'draft' | 'published'
+  logo_url?: string | null
+  logo_upload_configured?: boolean
   my_role?: 'owner' | 'site_admin'
   created_at: string
   updated_at: string
@@ -28,6 +30,20 @@ export interface PublicSite {
   slug: string
   data: SitePageData
   published_at: string | null
+  collections: PublicSiteCollection[]
+}
+
+export interface PublicSiteCollection {
+  name: string
+  slug: string
+  description: string | null
+  amount_ngn: number
+  fee_bearer?: 'customer' | 'merchant'
+  has_form?: boolean
+  form_field_count?: number
+  historical_teller_enabled?: boolean
+  online_checkout_ready?: boolean
+  published_at?: string | null
 }
 
 export const listSites = () => api<SiteSummary[]>('/v1/sites')

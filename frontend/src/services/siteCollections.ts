@@ -29,6 +29,7 @@ export interface SiteCollection {
 export interface PublicCollection {
   site_name: string
   site_slug: string
+  site_logo_url?: string | null
   site_status?: string
   name: string
   slug: string

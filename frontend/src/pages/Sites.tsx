@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router'
 import { ArrowSquareOut, Globe, Plus } from '@phosphor-icons/react'
 import { Button } from '../components/ui/Button'
 import { slugifySiteName } from '../lib/siteSlug'
-import { createSite, listSiteTemplates, listSites, type SiteSummary, type SiteTemplate } from '../services/sites'
+import { createSite, listSiteTemplates, listSites, uploadSiteLogo, type SiteSummary, type SiteTemplate } from '../services/sites'
 
 export default function Sites() {
   const navigate = useNavigate()
@@ -15,6 +15,8 @@ export default function Sites() {
   const [templateId, setTemplateId] = useState('community')
   const [loading, setLoading] = useState(true)
   const [creating, setCreating] = useState(false)
+  const [uploadingLogoFor, setUploadingLogoFor] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const loadSites = useCallback(async () => {
@@ -39,6 +41,7 @@ export default function Sites() {
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setCreating(true)
+    setNotice(null)
     setError(null)
     try {
       const site = await createSite(name.trim(), slugifySiteName(slug), templateId)
@@ -50,6 +53,27 @@ export default function Sites() {
     }
   }
 
+  async function handleLogoUpload(siteId: string, file: File) {
+    setUploadingLogoFor(siteId)
+    setNotice(null)
+    setError(null)
+    try {
+      const result = await uploadSiteLogo(siteId, file)
+      setSites((current) =>
+        current.map((item) =>
+          item.id === siteId ? { ...item, logo_url: result.logo_url } : item,
+        ),
+      )
+      setNotice('Logo uploaded and added to the site.')
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Could not upload the logo.')
+    } finally {
+      setUploadingLogoFor(null)
+    }
+  }
+
+  const logoUploadUnavailable = sites.some((site) => site.logo_upload_configured === false)
+
   return (
     <div className="space-y-8">
       <header>
@@ -57,6 +81,7 @@ export default function Sites() {
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-foreground/60">
           Create a page that feels like yours. Choose its style, then share it at veil.xyz.
         </p>
+        {notice && <p role="status" className="mt-3 text-sm text-emerald-700 dark:text-emerald-300">{notice}</p>}
       </header>
 
       <section className="rounded-panel border border-primary/10 bg-surface p-5 sm:p-7">
@@ -75,10 +100,12 @@ export default function Sites() {
             { id: 'community', name: 'Community & events', description: 'Warm and welcoming.', tone: 'Warm' },
             { id: 'storefront', name: 'Storefront', description: 'Bold and practical.', tone: 'Bold' },
             { id: 'professional', name: 'Professional profile', description: 'Calm and credible.', tone: 'Calm' },
+            { id: 'faculty', name: 'School faculty', description: 'Clear and academic.', tone: 'Academic' },
           ]).map((template) => (
             <button
               key={template.id}
               type="button"
+              aria-pressed={templateId === template.id}
               onClick={() => setTemplateId(template.id)}
               className={`rounded-card border p-4 text-left transition ${templateId === template.id ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-primary/10 hover:border-primary/30'}`}
             >
@@ -141,6 +168,15 @@ export default function Sites() {
           <span className="text-xs text-foreground/45">{sites.length} {sites.length === 1 ? 'site' : 'sites'}</span>
         </div>
 
+        {logoUploadUnavailable && (
+          <p role="status" className="mb-4 rounded-card border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/35 dark:text-amber-200">
+            <strong>Direct logo upload is unavailable in this environment:</strong> configure{' '}
+            <code className="font-mono">CLOUDINARY_CLOUD_NAME</code>,{' '}
+            <code className="font-mono">CLOUDINARY_API_KEY</code>, and{' '}
+            <code className="font-mono">CLOUDINARY_API_SECRET</code> on the backend to enable uploads. You can still set a logo by pasting an HTTPS <strong>Logo URL</strong> in the Page Editor.
+          </p>
+        )}
+
         {loading ? (
           <p role="status" className="rounded-panel border border-primary/10 bg-surface p-6 text-sm text-foreground/55">
             Loading your sites…
@@ -156,20 +192,34 @@ export default function Sites() {
             {sites.map((site) => (
               <li key={site.id} className="rounded-panel border border-primary/10 bg-surface p-5">
                 <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div className="min-w-0">
-                    <h3 className="truncate font-semibold text-primary">{site.name}</h3>
-                    <p className="mt-1 truncate text-sm text-foreground/55">veil.xyz/{site.slug}</p>
+                  <div className="flex min-w-0 items-center gap-3">
+                    {site.logo_url && (
+                      <img
+                        src={site.logo_url}
+                        alt={`${site.name} logo`}
+                        className="size-10 shrink-0 rounded-card border border-primary/10 bg-background object-contain p-1"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <h3 className="truncate font-semibold text-primary">{site.name}</h3>
+                      <p className="mt-1 truncate text-sm text-foreground/55">veil.xyz/{site.slug}</p>
+                    </div>
                   </div>
-                  <span
-                    className={[
-                      'rounded-pill px-2.5 py-1 text-xs font-medium',
-                      site.status === 'published'
-                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300'
-                        : 'bg-foreground/5 text-foreground/60',
-                    ].join(' ')}
-                  >
-                    {site.status === 'published' ? 'Published' : 'Draft'}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={[
+                        'rounded-pill px-2.5 py-1 text-xs font-medium',
+                        site.status === 'published'
+                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300'
+                          : 'bg-foreground/5 text-foreground/60',
+                      ].join(' ')}
+                    >
+                      {site.status === 'published' ? 'Published' : 'Draft'}
+                    </span>
+                    <span className="rounded-pill bg-primary/5 px-2.5 py-1 text-[11px] font-medium text-foreground/60">
+                      {site.logo_url ? 'Logo set' : 'No logo'}
+                    </span>
+                  </div>
                 </div>
                 <div className="mt-5 flex flex-wrap gap-2">
                   <Link
@@ -184,6 +234,39 @@ export default function Sites() {
                   >
                     Collections
                   </Link>
+                  <Link
+                    to={`/sites/${site.id}/collections#create-collection`}
+                    className="inline-flex h-9 items-center rounded-sm border border-primary/20 px-3 text-sm font-medium text-primary hover:bg-primary/5"
+                  >
+                    New collection
+                  </Link>
+                  {site.logo_upload_configured === false ? (
+                    <span
+                      title="Configure Cloudinary environment variables on the backend to enable direct logo uploads"
+                      className="inline-flex h-9 cursor-not-allowed items-center rounded-sm border border-primary/15 px-3 text-sm font-medium text-foreground/40"
+                    >
+                      Logo upload off
+                    </span>
+                  ) : (
+                    <label className="inline-flex h-9 cursor-pointer items-center rounded-sm border border-primary/20 px-3 text-sm font-medium text-primary hover:bg-primary/5">
+                      {uploadingLogoFor === site.id
+                        ? 'Uploading logo…'
+                        : site.logo_url
+                          ? 'Replace logo'
+                          : 'Upload logo'}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                        className="sr-only"
+                        disabled={uploadingLogoFor === site.id}
+                        onChange={(event) => {
+                          const file = event.target.files?.[0]
+                          event.target.value = ''
+                          if (file) void handleLogoUpload(site.id, file)
+                        }}
+                      />
+                    </label>
+                  )}
                   <Link
                     to={`/sites/${site.id}/insights`}
                     className="inline-flex h-9 items-center rounded-sm border border-primary/20 px-3 text-sm font-medium text-primary hover:bg-primary/5"
