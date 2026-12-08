@@ -5,6 +5,7 @@ import { api } from '../services/api'
 import { useAuth } from '../auth/useAuth'
 import { Button } from '../components/ui/Button'
 import { BankAccountSetupCard } from '../components/payments/BankAccountSetupCard'
+import { CollectionWalletSection } from '../components/settings/CollectionWalletSection'
 
 interface WhatsAppStatus {
   linked: boolean
@@ -73,6 +74,10 @@ function Settings() {
   const [setupError, setSetupError] = useState<string | null>(null)
   const [completingSetup, setCompletingSetup] = useState(false)
   const [setupSuccess, setSetupSuccess] = useState<CompleteSetupResponse | null>(null)
+  const [profileEmail, setProfileEmail] = useState(user?.email ?? '')
+  const [profileSaving, setProfileSaving] = useState(false)
+  const [profileFeedback, setProfileFeedback] = useState<string | null>(null)
+  const [profileError, setProfileError] = useState<string | null>(null)
 
   const clearSetupParam = useCallback(() => {
     setSearchParams((prev) => {
@@ -100,6 +105,12 @@ function Settings() {
   useEffect(() => {
     void refreshStatus()
   }, [refreshStatus])
+
+  useEffect(() => {
+    api<{ email: string | null }>('/v1/settings/profile')
+      .then((res) => setProfileEmail(res.email ?? ''))
+      .catch(() => {})
+  }, [])
 
   useEffect(() => {
     api<SettlementSettings>('/v1/settings/settlement')
@@ -227,6 +238,25 @@ function Settings() {
       setLinkError(error instanceof Error ? error.message : 'Could not unlink WhatsApp.')
     } finally {
       setUnlinking(false)
+    }
+  }
+
+  async function saveProfileEmail(e: React.FormEvent) {
+    e.preventDefault()
+    setProfileSaving(true)
+    setProfileError(null)
+    setProfileFeedback(null)
+    try {
+      const res = await api<{ email: string | null }>('/v1/settings/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({ email: profileEmail.trim() || null }),
+      })
+      setProfileEmail(res.email ?? '')
+      setProfileFeedback(res.email ? 'Contact email saved.' : 'Contact email cleared.')
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : 'Could not save contact email.')
+    } finally {
+      setProfileSaving(false)
     }
   }
 
@@ -374,6 +404,34 @@ function Settings() {
         </div>
       </div>
 
+      <section aria-labelledby="profile-email-title" className="rounded-panel border border-primary/10 bg-surface p-5 sm:p-6">
+        <div>
+          <h2 id="profile-email-title" className="font-semibold text-primary">Account email</h2>
+          <p className="mt-1 max-w-2xl text-sm text-foreground/60">
+            Optional email address linked to your Veil account for support and store management.
+          </p>
+        </div>
+        <form onSubmit={(e) => void saveProfileEmail(e)} className="mt-4 flex flex-wrap items-center gap-3">
+          <input
+            type="email"
+            value={profileEmail}
+            onChange={(e) => setProfileEmail(e.target.value)}
+            placeholder="you@example.com"
+            aria-label="Account email"
+            className="h-10 min-w-0 flex-1 basis-60 rounded-card border border-primary/15 bg-background px-3 text-sm outline-none focus:border-primary/40"
+          />
+          <Button type="submit" size="sm" loading={profileSaving}>
+            Save email
+          </Button>
+        </form>
+        {profileError && (
+          <p role="alert" className="mt-3 text-sm text-red-700 dark:text-red-300">{profileError}</p>
+        )}
+        {profileFeedback && (
+          <p role="status" className="mt-3 text-sm text-emerald-700 dark:text-emerald-400">{profileFeedback}</p>
+        )}
+      </section>
+
       <section aria-labelledby="settlement-settings-title" className="rounded-panel border border-primary/10 bg-surface p-5 sm:p-6">
         <div>
           <h2 id="settlement-settings-title" className="font-semibold text-primary">Default settlement</h2>
@@ -410,6 +468,8 @@ function Settings() {
         </div>
         {settlementError && <p role="alert" className="mt-3 text-sm text-red-700 dark:text-red-300">{settlementError}</p>}
       </section>
+
+      <CollectionWalletSection />
 
       <dialog
         ref={dialogRef}

@@ -77,7 +77,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => clearTimeout(id)
   }, [session, applySession])
 
-  // Sync current user profile (e.g. admin role grants) in background for existing sessions.
+  // Sync current user profile in background for existing sessions.
   const syncedTokenRef = useRef<string | null>(null)
   useEffect(() => {
     const token = session?.token
@@ -90,7 +90,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const latest = sessionRef.current
         if (!latest || latest.token !== token) return
         if (
-          latest.user.isAdmin !== freshUser.isAdmin ||
+          latest.user.email !== freshUser.email ||
           latest.user.updatedAt !== freshUser.updatedAt ||
           latest.user.phoneMasked !== freshUser.phoneMasked ||
           latest.user.hasWallet !== freshUser.hasWallet

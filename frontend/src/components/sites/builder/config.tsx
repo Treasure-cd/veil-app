@@ -53,6 +53,7 @@ interface SpacerBlockProps {
 }
 
 interface SiteRootProps {
+  logoUrl: string
   backgroundColor: string
   textColor: string
   fontFamily: 'sans' | 'serif' | 'mono'
@@ -136,6 +137,7 @@ export const siteConfig: Config<SiteComponents, SiteRootProps> = {
   },
   root: {
     fields: {
+      logoUrl: { type: 'text', label: 'Logo URL' },
       backgroundColor: { type: 'text', label: 'Page background' },
       textColor: { type: 'text', label: 'Default text color' },
       fontFamily: {
@@ -158,18 +160,13 @@ export const siteConfig: Config<SiteComponents, SiteRootProps> = {
       },
     },
     defaultProps: {
+      logoUrl: '',
       backgroundColor: '#ffffff',
       textColor: '#202020',
       fontFamily: 'sans',
       pageWidth: 'standard',
     },
-    render: ({
-      children,
-      backgroundColor,
-      textColor,
-      fontFamily,
-      pageWidth,
-    }: SiteRootProps & { children: React.ReactNode }) => (
+    render: ({ children, logoUrl, backgroundColor, textColor, fontFamily, pageWidth }) => (
       <main
         style={{
           backgroundColor: color(backgroundColor, '#ffffff'),
@@ -194,6 +191,11 @@ export const siteConfig: Config<SiteComponents, SiteRootProps> = {
                   : '72rem',
           }}
         >
+          {logoUrl && safeWebUrl(logoUrl) && (
+            <div className="flex items-center py-6">
+              <img src={safeWebUrl(logoUrl) ?? undefined} alt="Site logo" className="max-h-16 max-w-56 object-contain" />
+            </div>
+          )}
           {children}
         </div>
       </main>
@@ -489,6 +491,7 @@ export const siteConfig: Config<SiteComponents, SiteRootProps> = {
 export const starterSiteData: SitePageData = {
   root: {
     props: {
+      logoUrl: '',
       backgroundColor: '#ffffff',
       textColor: '#202020',
       fontFamily: 'sans',

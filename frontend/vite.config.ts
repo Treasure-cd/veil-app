@@ -35,9 +35,6 @@ export default defineConfig(({ command, mode }) => {
     readVar('SOLANA_USDT_MINT', 'VITE_SOLANA_USDT_MINT')?.trim() ||
     (network === 'mainnet-beta' ? 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB' : '')
   const apiUrl = readVar('API_URL', 'VITE_API_URL')?.trim() ?? ''
-  const escrowProgramId =
-    readVar('ESCROW_PROGRAM_ID', 'VITE_ESCROW_PROGRAM_ID')?.trim() ?? ''
-
   if (command === 'build' && mode === 'production') {
     if (!rawNetwork || !['mainnet', 'mainnet-beta'].includes(rawNetwork)) {
       throw new Error('Production builds require SOLANA_NETWORK=mainnet-beta.')
@@ -77,7 +74,6 @@ export default defineConfig(({ command, mode }) => {
     SOLANA_WS_URL: wsUrl,
     SOLANA_USDC_MINT: usdcMint,
     SOLANA_USDT_MINT: usdtMint,
-    ESCROW_PROGRAM_ID: escrowProgramId,
   }
 
   // Vite 8's dev transform does not apply custom `define` entries to
@@ -104,7 +100,6 @@ export default defineConfig(({ command, mode }) => {
       'process.env.SOLANA_WS_URL': JSON.stringify(wsUrl),
       'process.env.SOLANA_USDC_MINT': JSON.stringify(usdcMint),
       'process.env.SOLANA_USDT_MINT': JSON.stringify(usdtMint),
-      'process.env.ESCROW_PROGRAM_ID': JSON.stringify(escrowProgramId),
     },
   }
 })

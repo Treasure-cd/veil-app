@@ -10,7 +10,12 @@ Veil is a payments and payroll app for the people who get paid in chat: WhatsApp
 
 **Demo video (57s, MP4):** [Open the demo release](https://github.com/Devonlegend/veil-app/releases/tag/demo-video)
 
-> **Status:** Working prototype. Bank-transfer and stablecoin checkout, WhatsApp payment links, payroll, and opt-in escrow are implemented. Fiat payouts require FossaPay credentials. The escrow program is deployed on devnet; the mainnet deployment is pending. Optional private receiving and payroll vaults use Umbra. See [Project Status](#project-status) for the full breakdown.
+> **Status:** Working prototype. Bank-transfer and stablecoin checkout, WhatsApp payment links, and payroll are implemented. Escrow was a devnet-only experiment and is permanently deprecated; it is not part of the application or build. Fiat payouts require FossaPay credentials. Optional private receiving and payroll vaults use Umbra.
+
+> **Escrow deprecation — do not re-enable:** all escrow routes, clients, models,
+> configuration, and workspace registration have been removed. The retained
+> program source and documentation are historical audit artifacts only. Do not
+> restore them or point production/testnet code at the old program ID.
 
 ---
 
@@ -18,7 +23,7 @@ Veil is a payments and payroll app for the people who get paid in chat: WhatsApp
 
 - **Live app:** https://www.yourveil.xyz
 - **Demo video (MP4, 57s):** https://github.com/Devonlegend/veil-app/releases/tag/demo-video
-- **What the video shows:** WhatsApp checkout, creating a payment request and QR code, the transaction list, the escrow workspace, and payroll.
+- **What the video shows:** WhatsApp checkout, creating a payment request and QR code, the transaction list, and payroll. Escrow shown in older material is retired.
 
 ---
 
@@ -81,10 +86,11 @@ International clients pay from abroad. Veil settles the cross-border leg in stab
 ### Payroll
 Add recipients manually or import a CSV, set a release date, fund once, and release. Optional private payroll vaults keep salaries out of public view.
 
-### Escrow
-Hold funds until delivery, then release them in a batch. Cancel and refund paths are included. This is an opt-in rail for conditional payments.
+### Escrow (retired)
 
-> **You don't need to know how it settles. That's the point.**
+Escrow was a devnet-only prototype and is permanently deprecated. It is not
+available in the API, frontend, or build. See [ESCROW_DEPRECATED.md](ESCROW_DEPRECATED.md)
+for the guardrails around the retained historical artifacts.
 
 **Settlement infrastructure:** USDT on Solana · optional privacy with Umbra · [yourveil.xyz](https://www.yourveil.xyz)
 
@@ -92,7 +98,7 @@ Sources: Moody's (Nigeria informal economy); [World Bank Remittance Prices World
 
 ---
 
-> **Product experience:** fiat-first. Customers pay by bank transfer or stablecoin; vendors receive naira. The Solana components below are the settlement and escrow infrastructure behind that experience.
+> **Product experience:** fiat-first. Customers pay by bank transfer or stablecoin; vendors receive naira. The Solana components below are settlement and privacy infrastructure.
 
 ## Technology Stack
 
@@ -108,7 +114,7 @@ Sources: Moody's (Nigeria informal economy); [World Bank Remittance Prices World
 
 ### Blockchain
 - Solana (devnet deployment; mainnet-capable)
-- Anchor / Rust escrow program
+- No active Anchor program; the historical escrow crate is permanently excluded
 - SPL Token and Associated Token Accounts
 - Umbra privacy protocol
 
@@ -124,10 +130,8 @@ Veil uses Solana libraries and SDKs across the stack:
 
 | Area | Implementation |
 |---|---|
-| Escrow program | `programs/veil_escrow` — Anchor/Rust; PDA accounts, SPL Token CPI, time-gated batched releases, release bitmap, allowlist/pause, cancel/refund |
-| Client transactions | `frontend/src/lib/escrow.ts` — manual Anchor instruction encoding with `@solana/web3.js`; `frontend/src/lib/umbra.ts` — Umbra notes, ZK proofs and encrypted payroll vault |
+| Client transactions | `frontend/src/lib/umbra.ts` — Umbra notes, ZK proofs and encrypted payroll vault |
 | Wallet authentication | `backend/app/routers/auth.py` — ed25519 challenge signature verification and JWT issuance |
-| Backend chain reader | `backend/app/services/solana_escrow.py` — `solders`/`solana-py` account parsing and transaction verification |
 | Payments | USDC/SOL SPL transfers, associated token accounts, on-chain confirmation checks |
 | Privacy | Umbra shielded USDC checkout and encrypted payroll deposits/withdrawals |
 
@@ -135,15 +139,11 @@ Veil uses Solana libraries and SDKs across the stack:
 
 ## Deployed Program
 
-Veil's escrow program is a Rust program built with **Anchor** and deployed to **Solana devnet**. It is not a generic SPL transfer: it enforces the committed recipients and amounts, gates release by time, supports batched releases, and exposes cancel and refund paths.
+## Retired testnet program
 
-| Network | Program ID | Framework |
-|---|---|---|
-| Devnet | `8FD1Wg64zrjWZ75bRU1SMotq3jms1BJU1wtNpLacGfnn` | Anchor / Rust |
-
-- **Explorer:** https://explorer.solana.com/address/8FD1Wg64zrjWZ75bRU1SMotq3jms1BJU1wtNpLacGfnn?cluster=devnet
-- **ProgramData:** `5sHQek81zhnwUmr2kxoQ2dDa5qt7WKsa3PSjjcVts3si`
-- **Config PDA:** `3CwD96BYJy1k4LR9grcCkTg76tKyZZSaekVVQJ7gZNqp` (initialized with devnet USDC `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`)
+The former escrow program was testnet/devnet-only and is not maintained,
+configured, or deployable from this repository. Its old address is intentionally
+not repeated here; do not interact with or restore it.
 - **Mainnet:** not deployed yet.
 
 ---
@@ -172,7 +172,7 @@ Veil separates its frontend, backend and blockchain responsibilities.
                     |
               Wallets & SPL tokens
                     |
-              Anchor escrow program
+              Solana settlement and privacy integrations
                     |
               Umbra privacy protocol
 ```
@@ -183,9 +183,7 @@ Veil separates its frontend, backend and blockchain responsibilities.
 veil/
 ├── frontend/
 │   ├── src/
-│   │   ├── lib/escrow.ts
 │   │   ├── lib/umbra.ts
-│   │   ├── pages/Escrow.tsx
 │   │   └── ...
 │   ├── public/
 │   ├── package.json
@@ -196,28 +194,26 @@ veil/
 │   ├── app/
 │   │   ├── models/
 │   │   ├── routers/
-│   │   │   └── escrow.py
 │   │   └── services/
-│   │       └── solana_escrow.py
 │   ├── core/
 │   ├── main.py
 │   ├── pyproject.toml
 │   └── ...
 │
-├── programs/
-│   └── veil_escrow/
-│       ├── src/
-│       └── tests/
+├── contract/
+│   ├── veil_escrow/    # archived; permanently deprecated
+│   ├── Anchor.toml
+│   ├── Cargo.toml
+│   └── rust-toolchain.toml
 │
 ├── docs/
 │   ├── solana-payroll-escrow.md
 │   └── escrow-implementation.md
 │
-├── Anchor.toml
 └── README.md
 ```
 
-The frontend handles the user interface, wallet interactions, transaction signing and communication with the backend. The backend handles authentication, data persistence, API operations and server-side business logic. The Anchor program enforces escrow rules on-chain. Blockchain transactions are signed by users through their connected wallets.
+The frontend handles the user interface, wallet interactions, transaction signing and communication with the backend. The backend handles authentication, data persistence, API operations and server-side business logic. Blockchain transactions are signed by users through their connected wallets.
 
 ---
 
@@ -230,7 +226,7 @@ The frontend handles the user interface, wallet interactions, transaction signin
 - Python 3.14+
 - uv
 - PostgreSQL
-- Rust, Solana CLI and Anchor (for the escrow program)
+- Rust/Solana tooling is not required for the active application paths
 - A Solana-compatible wallet, such as Phantom or Solflare
 
 ### 1. Clone the Repository
@@ -261,7 +257,6 @@ cp .env.example .env
 - `DATABASE_URL_DEV` — PostgreSQL connection string
 - `JWT_SECRET` — at least 32 characters
 - `SOLANA_NETWORK=devnet` and `SOLANA_RPC_URL=https://api.devnet.solana.com`
-- `ESCROW_PROGRAM_ID=8FD1Wg64zrjWZ75bRU1SMotq3jms1BJU1wtNpLacGfnn`
 - `FOSSAPAY_API_KEY`, `FOSSAPAY_SECRET`, `FOSSAPAY_WEBHOOK_SECRET` — required by the settings model; use placeholders for a crypto-only local demo (fiat calls will not work)
 
 See `core/config.py` for all fields and `backend/.env.example` for a template.
@@ -280,23 +275,7 @@ uv run uvicorn main:app --reload
 
 The API is available at `http://localhost:8000`, with interactive documentation at `http://localhost:8000/docs`.
 
-### 3. Build the Escrow Program
-
-The program is already deployed on devnet at `8FD1Wg64zrjWZ75bRU1SMotq3jms1BJU1wtNpLacGfnn`. To build it locally:
-
-```bash
-anchor build
-```
-
-To deploy your own instance to devnet:
-
-```bash
-anchor deploy --provider.cluster devnet
-```
-
-Set the resulting program ID in `ESCROW_PROGRAM_ID` (backend) and `ESCROW_PROGRAM_ID`/`VITE_ESCROW_PROGRAM_ID` (frontend). The devnet config PDA is already initialized with devnet USDC; a fresh deployment must call `initialize_config` with the upgrade authority and the allowed mint list before creating escrows.
-
-### 4. Set Up the Frontend
+### 3. Set Up the Frontend
 
 Open another terminal:
 
@@ -311,13 +290,13 @@ Create the frontend environment file:
 cp .env.example .env.local
 ```
 
-Set `API_URL=http://localhost:8000`, `SOLANA_NETWORK=devnet`, and `ESCROW_PROGRAM_ID=8FD1Wg64zrjWZ75bRU1SMotq3jms1BJU1wtNpLacGfnn`, then start the development server:
+Set `API_URL=http://localhost:8000` and `SOLANA_NETWORK=devnet`, then start the development server:
 
 ```bash
 pnpm dev
 ```
 
-Vite prints the local development URL in the terminal. The escrow feature is opt-in: leave the program ID empty to disable it.
+Vite prints the local development URL in the terminal.
 
 ---
 
@@ -331,7 +310,6 @@ The backend exposes versioned routes under `/v1`.
 | `/v1/auth/login` | Verify a wallet signature and issue a JWT |
 | `/v1/payments/intents` | Payment intents, checkout links and confirmation |
 | `/v1/payroll/groups` | Payroll groups, vault funding and release |
-| `/v1/escrow/agreements` | Escrow drafts, on-chain confirmations and reconciliation |
 | `/v1/whatsapp` | WhatsApp inbound messages and checkout links |
 | `/v1/webhook` | FossaPay/Paj webhook handling |
 
@@ -355,11 +333,9 @@ Veil is under active development.
 | WhatsApp checkout bot | Implemented; requires WhatsApp credentials |
 | Payroll entry and CSV import | Implemented |
 | Payroll vault funding (Umbra) | Implemented; cluster-dependent |
-| Escrow program (Anchor/Rust) | Deployed on devnet |
-| Escrow API and `/escrow` UI | Implemented |
+| Escrow | Permanently deprecated; removed from runtime and build |
 | FossaPay naira settlement | Implemented; requires production credentials |
 | Private settlement (Umbra) | Implemented; cluster-dependent |
-| Escrow mainnet deployment | Planned |
 | Recurring payroll schedules | Planned |
 | Telegram bot | Planned |
 | NFC tap-to-pay | Planned |
@@ -378,8 +354,6 @@ Feature availability may change as development progresses.
 - [x] Complete payroll vault funding and scheduled releases.
 - [x] Build the WhatsApp payment-request bot.
 - [x] Add naira settlement via FossaPay.
-- [x] Implement the Anchor escrow program, API and `/escrow` workspace (devnet).
-- [ ] Deploy the escrow program to mainnet.
 - [ ] Add recurring payroll schedules.
 - [ ] Build the Telegram bot.
 - [ ] Explore NFC tap-to-pay.

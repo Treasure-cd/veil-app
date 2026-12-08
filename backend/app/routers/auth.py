@@ -11,8 +11,7 @@ from core.session import get_session
 from core.config import settings
 from app.models.user import User, utc_now
 from app.models.whatsapp import WhatsAppLink
-from app.routers.dependencies import ensure_seed_admin, get_current_user
-from app.services.trace import SEED_ADMIN_ADDRESSES
+from app.routers.dependencies import get_current_user
 from app.services.whatsapp_linking import (
     create_whatsapp_auth_challenge,
     format_whatsapp_url,
@@ -31,9 +30,9 @@ def serialize_auth_user(user: User, *, phone_e164: str | None = None) -> dict:
     return {
         "id": str(user.id),
         "address": user.address,
+        "email": user.email,
         "hasWallet": not user.address.startswith("whatsapp:"),
         "phoneMasked": mask_phone(phone_e164) if phone_e164 else None,
-        "isAdmin": bool(user.is_admin),
         "createdAt": user.created_at.isoformat() + "Z",
         "updatedAt": user.updated_at.isoformat() + "Z",
     }
@@ -87,15 +86,12 @@ async def request_challenge(
             address=req.address,
             nonce=nonce,
             nonce_expires_at=expiry,
-            is_admin=req.address in SEED_ADMIN_ADDRESSES,
             # created_at and updated_at are handled by SQLModel defaults
         )
         db.add(user)
     else:
         user.nonce = nonce
         user.nonce_expires_at = expiry
-        if req.address in SEED_ADMIN_ADDRESSES:
-            user.is_admin = True
         user.updated_at = utc_now()
         db.add(user)
 
@@ -144,8 +140,6 @@ async def login(
     # Clear nonce on successful login
     user.nonce = None
     user.nonce_expires_at = None
-    if user.address in SEED_ADMIN_ADDRESSES:
-        user.is_admin = True
     user.updated_at = utc_now()
     db.add(user)
     await db.commit()
@@ -169,14 +163,13 @@ async def get_authenticated_user(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
-    synced = await ensure_seed_admin(db, current_user)
     link = (await db.execute(
         select(WhatsAppLink)
-        .where(WhatsAppLink.merchant_id == synced.id)
+        .where(WhatsAppLink.merchant_id == current_user.id)
         .order_by(WhatsAppLink.linked_at.desc())
         .limit(1)
     )).scalars().first()
-    return serialize_auth_user(synced, phone_e164=link.phone_e164 if link else None)
+    return serialize_auth_user(current_user, phone_e164=link.phone_e164 if link else None)
 
 
 @router.post("/whatsapp/challenge")
@@ -205,12 +198,11 @@ async def poll_whatsapp_auth(
     if auth_status == "pending":
         return {"status": "pending"}
     if auth_status == "verified" and user is not None:
-        synced = await ensure_seed_admin(db, user)
-        jwt_token = create_jwt_token(str(synced.id), synced.address)
+        jwt_token = create_jwt_token(str(user.id), user.address)
         return {
             "status": "verified",
             "token": jwt_token,
-            "user": serialize_auth_user(synced, phone_e164=phone_e164),
+            "user": serialize_auth_user(user, phone_e164=phone_e164),
         }
     if auth_status == "expired":
         raise HTTPException(

@@ -3,7 +3,7 @@ from enum import StrEnum
 from typing import Optional
 from uuid import UUID, uuid4
 
-from sqlalchemy import Column, DateTime
+from sqlalchemy import Column, DateTime, ForeignKey
 from sqlmodel import Field, SQLModel
 
 
@@ -64,6 +64,9 @@ class PaymentIntent(SQLModel, table=True):
     __tablename__ = "payment_intents"
     id: UUID = Field(primary_key=True, default_factory=uuid4)
     user_id: UUID = Field(..., index=True)
+    site_collection_id: Optional[UUID] = Field(
+        default=None, foreign_key="site_collections.id", index=True
+    )
     merchant_ref: str = Field(...)
     mint: str = Field(...)
     amount_atomic: str = Field(...)
@@ -86,6 +89,18 @@ class PaymentIntent(SQLModel, table=True):
     paid_via: Optional[str] = Field(default=None)
     source: Optional[str] = Field(default=None)
     failure_reason: Optional[str] = Field(default=None)
+    settled_by_payout_id: Optional[UUID] = Field(
+        default=None,
+        sa_column=Column(
+            ForeignKey(
+                "fiat_payments.id",
+                name="fk_payment_intents_settled_by_payout_id",
+                use_alter=True,
+            ),
+            nullable=True,
+            index=True,
+        ),
+    )
 
 
 class FiatPayment(SQLModel, table=True):
@@ -115,6 +130,7 @@ class FiatPayment(SQLModel, table=True):
     fee_bearer: Optional[str] = Field(default=None)
     route: Optional[str] = Field(default=None)
     split_code: Optional[str] = Field(default=None)
+    source_wallet_id: Optional[str] = Field(default=None, max_length=64)
     metadata_json: Optional[str] = Field(default=None)
 
     # Checkout virtual account details or payout beneficiary bank details
@@ -130,6 +146,18 @@ class FiatPayment(SQLModel, table=True):
     last_event_id: Optional[str] = Field(default=None)
     description: Optional[str] = Field(default=None, max_length=255)
     failure_reason: Optional[str] = Field(default=None)
+    settled_by_payout_id: Optional[UUID] = Field(
+        default=None,
+        sa_column=Column(
+            ForeignKey(
+                "fiat_payments.id",
+                name="fk_payment_intents_settled_by_payout_id",
+                use_alter=True,
+            ),
+            nullable=True,
+            index=True,
+        ),
+    )
 
     expires_at: Optional[datetime] = Field(
         default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
@@ -193,6 +221,18 @@ class PajOfframpOrder(SQLModel, table=True):
     tx_signature: Optional[str] = Field(default=None)
     narration: Optional[str] = Field(default=None, max_length=100)
     failure_reason: Optional[str] = Field(default=None)
+    settled_by_payout_id: Optional[UUID] = Field(
+        default=None,
+        sa_column=Column(
+            ForeignKey(
+                "fiat_payments.id",
+                name="fk_payment_intents_settled_by_payout_id",
+                use_alter=True,
+            ),
+            nullable=True,
+            index=True,
+        ),
+    )
     expires_at: Optional[datetime] = Field(
         default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
     )
@@ -218,10 +258,22 @@ class PaymentTraceEvent(SQLModel, table=True):
     payroll_group_id: Optional[UUID] = Field(
         default=None, foreign_key="payroll_groups.id", index=True
     )
+    bank_account_id: Optional[UUID] = Field(
+        default=None, foreign_key="merchant_bank_accounts.id", index=True
+    )
+    refund_id: Optional[UUID] = Field(
+        default=None, foreign_key="refunds.id", index=True
+    )
+    site_id: Optional[UUID] = Field(
+        default=None, foreign_key="sites.id", index=True
+    )
     source: str = Field(..., index=True)
     event_type: str = Field(..., index=True)
     status: str = Field(default="info", index=True)
     summary: str = Field(...)
     details_json: Optional[str] = Field(default=None)
     actor_address: Optional[str] = Field(default=None, index=True)
+    actor_type: Optional[str] = Field(default=None, index=True)
+    actor_id: Optional[str] = Field(default=None, index=True)
+    request_id: Optional[str] = Field(default=None, index=True)
     created_at: datetime = Field(default_factory=utc_now, index=True)

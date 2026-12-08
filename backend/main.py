@@ -13,7 +13,6 @@ from loguru import logger
 from sqlalchemy import text
 from core.config import settings
 from app import models
-from core.session import engine
 from app.routers import (
     webhook,
     auth,
@@ -24,11 +23,14 @@ from app.routers import (
     whatsapp,
     whatsapp_accounts,
     admin,
-    escrow,
+    admin_auth,
     sites,
+    site_collections,
     settings as settings_router,
 )
-from app.services.trace import SEED_ADMIN_ADDRESSES
+from app.services.admin_auth import bootstrap_admin_from_env
+from core.request_context import reset_request_id, set_request_id
+from core.session import AsyncSessionLocal, engine
 
 
 def run_migrations() -> None:
@@ -60,7 +62,19 @@ async def _ensure_postgres_schema() -> None:
     async with engine.begin() as conn:
         await conn.execute(text("SELECT pg_advisory_xact_lock(73290411)"))
         await conn.execute(
-            text('ALTER TABLE "user" ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT FALSE')
+            text('ALTER TABLE "user" DROP COLUMN IF EXISTS is_admin')
+        )
+        await conn.execute(
+            text('ALTER TABLE "user" ADD COLUMN IF NOT EXISTS email VARCHAR(255)')
+        )
+        await conn.execute(
+            text('CREATE UNIQUE INDEX IF NOT EXISTS ix_user_email ON "user" (email)')
+        )
+        await conn.execute(
+            text('ALTER TABLE "user" ADD COLUMN IF NOT EXISTS is_suspended BOOLEAN NOT NULL DEFAULT FALSE')
+        )
+        await conn.execute(
+            text('ALTER TABLE "user" ADD COLUMN IF NOT EXISTS suspended_reason VARCHAR')
         )
         await conn.execute(
             text('ALTER TABLE "user" ADD COLUMN IF NOT EXISTS default_settlement_target VARCHAR')
@@ -163,35 +177,60 @@ async def _ensure_postgres_schema() -> None:
                 "created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL)"
             )
         )
+        for col_ddl in (
+            "ALTER TABLE site_collections ADD COLUMN IF NOT EXISTS fee_bearer VARCHAR(16) NOT NULL DEFAULT 'customer'",
+            "ALTER TABLE site_collections ADD COLUMN IF NOT EXISTS historical_teller_enabled BOOLEAN NOT NULL DEFAULT FALSE",
+            'ALTER TABLE site_collection_submissions ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES "user"(id)',
+            "ALTER TABLE site_collection_submissions ADD COLUMN IF NOT EXISTS payer_name VARCHAR(120)",
+            "ALTER TABLE site_collection_submissions ADD COLUMN IF NOT EXISTS payer_email VARCHAR(255)",
+            "ALTER TABLE site_collection_submissions ADD COLUMN IF NOT EXISTS payer_phone_e164 VARCHAR(32)",
+            "ALTER TABLE site_collection_submissions ADD COLUMN IF NOT EXISTS source VARCHAR(24) NOT NULL DEFAULT 'web'",
+            "ALTER TABLE site_collection_submissions ADD COLUMN IF NOT EXISTS fee_bearer VARCHAR(16)",
+            "ALTER TABLE whatsapp_sessions ADD COLUMN IF NOT EXISTS context_json TEXT",
+            "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS payout_mode VARCHAR(16) NOT NULL DEFAULT 'immediate'",
+            'ALTER TABLE "user" ADD COLUMN IF NOT EXISTS payout_schedule VARCHAR(16)',
+            'ALTER TABLE "user" ADD COLUMN IF NOT EXISTS payout_min_ngn INTEGER NOT NULL DEFAULT 0',
+            'ALTER TABLE "user" ADD COLUMN IF NOT EXISTS last_scheduled_payout_at TIMESTAMP WITHOUT TIME ZONE',
+            "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS fossapay_setup_status VARCHAR(32) NOT NULL DEFAULT 'not_configured'",
+            'ALTER TABLE "user" ADD COLUMN IF NOT EXISTS fossapay_customer_id VARCHAR(64)',
+            'ALTER TABLE "user" ADD COLUMN IF NOT EXISTS fossapay_wallet_id VARCHAR(64)',
+            'ALTER TABLE "user" ADD COLUMN IF NOT EXISTS fossapay_split_code VARCHAR(32)',
+            'ALTER TABLE "user" ADD COLUMN IF NOT EXISTS fossapay_wallet_reference VARCHAR(100)',
+            'ALTER TABLE "user" ADD COLUMN IF NOT EXISTS fossapay_bank_name VARCHAR(120)',
+            'ALTER TABLE "user" ADD COLUMN IF NOT EXISTS fossapay_bank_code VARCHAR(20)',
+            'ALTER TABLE "user" ADD COLUMN IF NOT EXISTS fossapay_account_number VARCHAR(32)',
+            'ALTER TABLE "user" ADD COLUMN IF NOT EXISTS fossapay_consent_at TIMESTAMP WITHOUT TIME ZONE',
+            "ALTER TABLE fiat_payments ADD COLUMN IF NOT EXISTS source_wallet_id VARCHAR(64)",
+            "ALTER TABLE payment_intents ADD COLUMN IF NOT EXISTS settled_by_payout_id UUID REFERENCES fiat_payments(id)",
+            "ALTER TABLE payment_trace_events ADD COLUMN IF NOT EXISTS bank_account_id UUID",
+            "ALTER TABLE payment_trace_events ADD COLUMN IF NOT EXISTS refund_id UUID",
+            "ALTER TABLE payment_trace_events ADD COLUMN IF NOT EXISTS site_id UUID",
+            "ALTER TABLE payment_trace_events ADD COLUMN IF NOT EXISTS actor_type VARCHAR",
+            "ALTER TABLE payment_trace_events ADD COLUMN IF NOT EXISTS actor_id VARCHAR",
+            "ALTER TABLE payment_trace_events ADD COLUMN IF NOT EXISTS request_id VARCHAR",
+        ):
+            await conn.execute(text(col_ddl))
         for idx_col in (
             "payment_intent_id",
             "fiat_payment_id",
             "paj_order_id",
             "payroll_group_id",
+            "bank_account_id",
+            "refund_id",
+            "site_id",
             "source",
             "event_type",
             "status",
             "actor_address",
+            "actor_type",
+            "actor_id",
+            "request_id",
             "created_at",
         ):
             await conn.execute(
                 text(
                     f"CREATE INDEX IF NOT EXISTS ix_payment_trace_events_{idx_col} "
                     f"ON payment_trace_events ({idx_col})"
-                )
-            )
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
-        for admin_address in SEED_ADMIN_ADDRESSES:
-            await conn.execute(
-                text(
-                    'INSERT INTO "user" (id, address, is_admin, created_at, updated_at) '
-                    "VALUES (:id, :address, true, :created_at, :updated_at) "
-                    "ON CONFLICT (address) DO UPDATE SET is_admin = true, updated_at = :updated_at"
-                ).bindparams(
-                    id=uuid4(),
-                    address=admin_address,
-                    created_at=now,
-                    updated_at=now,
                 )
             )
 
@@ -201,6 +240,8 @@ async def lifespan(app: FastAPI):
     logger.info("Starting Veil API...")
     run_migrations()
     await _ensure_postgres_schema()
+    async with AsyncSessionLocal() as db:
+        await bootstrap_admin_from_env(db)
     yield
     logger.info("Shutting down Veil API...")
     await engine.dispose()
@@ -227,6 +268,18 @@ async def handle_unexpected_error(request: Request, exc: Exception):
     logger.exception("Unhandled API error", exc_info=exc)
     return Response(content='{"detail":"Internal server error"}', status_code=500, media_type="application/json")
 
+@app.middleware("http")
+async def attach_request_id(request: Request, call_next):
+    req_id = (request.headers.get("x-request-id") or "").strip()[:64] or uuid4().hex
+    token = set_request_id(req_id)
+    try:
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = req_id
+        return response
+    finally:
+        reset_request_id(token)
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins_list,
@@ -240,13 +293,14 @@ app.include_router(webhook.router, prefix="/v1")
 app.include_router(auth.router, prefix="/v1")
 app.include_router(payments.router, prefix="/v1")
 app.include_router(payroll.router, prefix="/v1")
-app.include_router(escrow.router, prefix="/v1")
 app.include_router(dashboard.router, prefix="/v1")
 app.include_router(rates.router, prefix="/v1")
 app.include_router(whatsapp.router, prefix="/v1")
 app.include_router(whatsapp_accounts.router, prefix="/v1")
+app.include_router(admin_auth.router, prefix="/v1")
 app.include_router(admin.router, prefix="/v1")
 app.include_router(sites.router, prefix="/v1")
+app.include_router(site_collections.router, prefix="/v1")
 app.include_router(settings_router.router, prefix="/v1")
 
 @app.get("/")

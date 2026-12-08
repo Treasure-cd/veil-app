@@ -1,0 +1,49 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-veil}
+      POSTGRES_USER: ${POSTGRES_USER:-veil}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-veil_dev_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - veil_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-veil} -d ${POSTGRES_DB:-veil}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL_DEV: postgresql+asyncpg://${POSTGRES_USER:-veil}:${POSTGRES_PASSWORD:-veil_dev_password}@postgres:5432/${POSTGRES_DB:-veil}
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL_DEV: postgresql+asyncpg://${POSTGRES_USER:-veil}:${POSTGRES_PASSWORD:-veil_dev_password}@postgres:5432/${POSTGRES_DB:-veil}
+    command: ["uv", "run", "--no-sync", "python", "-m", "app.workers.teller_worker", "--poll-seconds", "15", "--cleanup-interval-hours", "168"]
+    restart: unless-stopped
+
+volumes:
+  veil_pgdata:

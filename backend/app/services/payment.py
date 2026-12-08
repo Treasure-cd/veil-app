@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import re
+import time
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Mapping, Optional
@@ -20,6 +21,7 @@ from app.models.payment import (
     utc_now,
     utc_now_aware,
 )
+from app.services.trace import record_provider_api_log
 from core.config import settings
 
 REFERENCE_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,100}$")
@@ -236,6 +238,9 @@ class FossaPayService:
         json_body: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
+        db: AsyncSession | None = None,
+        payment_intent_id: UUID | None = None,
+        fiat_payment_id: UUID | None = None,
     ) -> dict[str, Any]:
         headers = {
             "x-api-key": self.api_key,
@@ -245,6 +250,7 @@ class FossaPayService:
             headers["X-Idempotency-Key"] = idempotency_key
 
         url = f"{self.base_url}{path}"
+        started = time.monotonic()
 
         async def _execute(client: aiohttp.ClientSession) -> dict[str, Any]:
             try:
@@ -262,11 +268,24 @@ class FossaPayService:
                     except json.JSONDecodeError:
                         parsed = {"message": text}
 
+                    latency_ms = int((time.monotonic() - started) * 1000)
                     if response.status >= 400:
                         msg = (
                             parsed.get("message")
                             or parsed.get("error")
                             or f"FossaPay request failed with status {response.status}"
+                        )
+                        await record_provider_api_log(
+                            db,
+                            provider="fossapay",
+                            method=method,
+                            path=path,
+                            http_status=response.status,
+                            latency_ms=latency_ms,
+                            success=False,
+                            error_message=str(msg),
+                            payment_intent_id=payment_intent_id,
+                            fiat_payment_id=fiat_payment_id,
                         )
                         raise FossaPayError(
                             str(msg),
@@ -274,8 +293,32 @@ class FossaPayService:
                             code=parsed.get("code"),
                             payload=parsed if isinstance(parsed, dict) else None,
                         )
+                    await record_provider_api_log(
+                        db,
+                        provider="fossapay",
+                        method=method,
+                        path=path,
+                        http_status=response.status,
+                        latency_ms=latency_ms,
+                        success=True,
+                        payment_intent_id=payment_intent_id,
+                        fiat_payment_id=fiat_payment_id,
+                    )
                     return parsed
             except aiohttp.ClientError as exc:
+                latency_ms = int((time.monotonic() - started) * 1000)
+                await record_provider_api_log(
+                    db,
+                    provider="fossapay",
+                    method=method,
+                    path=path,
+                    http_status=503,
+                    latency_ms=latency_ms,
+                    success=False,
+                    error_message=f"FossaPay network error: {exc}",
+                    payment_intent_id=payment_intent_id,
+                    fiat_payment_id=fiat_payment_id,
+                )
                 raise FossaPayError(
                     f"FossaPay network error: {exc}",
                     status_code=503,
@@ -409,6 +452,76 @@ class FossaPayService:
         res = await self._request("GET", "/api/v1/wallets/fiat/master")
         return dict(res["data"])
 
+    async def get_fiat_wallet(self, wallet_id: str) -> dict[str, Any]:
+        res = await self._request("GET", f"/api/v1/wallets/fiat/{wallet_id}")
+        return dict(res.get("data") or res)
+
+    async def create_customer(
+        self, *, profile: dict[str, Any], metadata: dict[str, Any]
+    ) -> dict[str, Any]:
+        res = await self._request(
+            "POST",
+            "/api/v1/customers",
+            json_body={**profile, "type": "individual", "metadata": metadata},
+        )
+        return dict(res["data"])
+
+    async def create_fiat_wallet(
+        self,
+        *,
+        customer_id: str,
+        wallet_name: str,
+        wallet_reference: str,
+    ) -> dict[str, Any]:
+        res = await self._request(
+            "POST",
+            "/api/v1/wallets/fiat/create",
+            json_body={
+                "customerId": customer_id,
+                "walletName": wallet_name,
+                "walletReference": wallet_reference,
+            },
+        )
+        return dict(res["data"])
+
+    async def create_split(self, *, name: str) -> dict[str, Any]:
+        res = await self._request(
+            "POST",
+            "/api/v1/splits",
+            json_body={
+                "name": name,
+                "type": "percentage",
+                "currency": "NGN",
+                "collectionTypes": ["checkout"],
+            },
+        )
+        return dict(res["data"])
+
+    async def add_split_subaccount(
+        self,
+        *,
+        split_code: str,
+        wallet_id: str,
+        allocation: str = "100",
+    ) -> dict[str, Any]:
+        res = await self._request(
+            "POST",
+            f"/api/v1/splits/{split_code}/recipients",
+            json_body={
+                "type": "subaccount",
+                "virtualAccountId": wallet_id,
+                "allocation": allocation,
+            },
+        )
+        return dict(res["data"])
+
+    async def activate_split(self, *, split_code: str) -> dict[str, Any]:
+        res = await self._request(
+            "POST",
+            f"/api/v1/splits/{split_code}/activate",
+        )
+        return dict(res["data"])
+
     async def create_checkout(
         self,
         db: AsyncSession,
@@ -470,10 +583,15 @@ class FossaPayService:
                 "/api/v1/checkouts",
                 json_body=body,
                 idempotency_key=payment.idempotency_key,
+                db=db,
+                payment_intent_id=payment_intent_id,
+                fiat_payment_id=payment.id,
             )
         except FossaPayError as exc:
             if 400 <= exc.status_code < 500:
                 await self._mark_client_failure(db, payment, exc.message)
+            else:
+                await db.commit()
             raise
 
         _apply_checkout_data(payment, res["data"])
@@ -493,7 +611,13 @@ class FossaPayService:
             if payment.fossapay_id
             else f"/api/v1/checkouts/reference/{payment.reference}"
         )
-        res = await self._request("GET", path)
+        res = await self._request(
+            "GET",
+            path,
+            db=db,
+            payment_intent_id=payment.payment_intent_id,
+            fiat_payment_id=payment.id,
+        )
         _apply_checkout_data(payment, res["data"])
         db.add(payment)
         await db.commit()
@@ -510,7 +634,11 @@ class FossaPayService:
             return payment
         try:
             res = await self._request(
-                "POST", f"/api/v1/checkouts/{payment.fossapay_id}/expire"
+                "POST",
+                f"/api/v1/checkouts/{payment.fossapay_id}/expire",
+                db=db,
+                payment_intent_id=payment.payment_intent_id,
+                fiat_payment_id=payment.id,
             )
         except FossaPayError as exc:
             # Upstream may have already auto-expired (or settled) the virtual account before local sync.
@@ -550,8 +678,9 @@ class FossaPayService:
         remarks: str | None = None,
         metadata: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
+        source_wallet_id: str | None = None,
     ) -> FiatPayment:
-        """Send NGN from the business master wallet to a bank or FossaPay wallet."""
+        """Send NGN from the business master wallet (or a procured wallet) to a bank or FossaPay wallet."""
         amount = _validate_ngn_integer_amount(amount_ngn)
         _validate_reference(reference)
 
@@ -568,6 +697,7 @@ class FossaPayService:
                 "bank_name": bank_name,
                 "account_name": account_name,
                 "account_number": account_number,
+                "source_wallet_id": source_wallet_id,
                 "metadata_json": json.dumps(metadata) if metadata is not None else None,
                 "description": remarks,
                 "status": FiatPaymentStatus.PROCESSING.value,
@@ -587,6 +717,8 @@ class FossaPayService:
         }
         if remarks is not None:
             body["remarks"] = remarks
+        if source_wallet_id is not None:
+            body["sourceWalletId"] = source_wallet_id
         if metadata is not None:
             body["metadata"] = metadata
 
@@ -596,10 +728,15 @@ class FossaPayService:
                 "/api/v1/payouts",
                 json_body=body,
                 idempotency_key=payment.idempotency_key,
+                db=db,
+                payment_intent_id=payment_intent_id,
+                fiat_payment_id=payment.id,
             )
         except FossaPayError as exc:
             if 400 <= exc.status_code < 500:
                 await self._mark_client_failure(db, payment, exc.message)
+            else:
+                await db.commit()
             raise
 
         _apply_payout_data(payment, res["data"])
@@ -620,7 +757,13 @@ class FossaPayService:
             else f"/api/v1/payouts/reference/{payment.reference}"
         )
         try:
-            res = await self._request("GET", path)
+            res = await self._request(
+            "GET",
+            path,
+            db=db,
+            payment_intent_id=payment.payment_intent_id,
+            fiat_payment_id=payment.id,
+        )
         except FossaPayError as exc:
             if not payment.fossapay_id and exc.status_code == 404:
                 await self._mark_client_failure(

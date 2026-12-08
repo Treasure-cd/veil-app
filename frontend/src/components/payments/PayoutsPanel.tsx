@@ -8,6 +8,7 @@ import {
   XCircle,
 } from '@phosphor-icons/react'
 import { Button } from '../ui/Button'
+import { CollectionSettlementSummaryCard } from './CollectionSettlementSummaryCard'
 import { truncateAddress } from '../../lib/format'
 import { formatNgn } from '../../lib/money'
 import { solanaExplorerTxUrl } from '../../lib/network'
@@ -16,6 +17,8 @@ import {
   expireFiatPayment,
   getFiatStatusPresentation,
   getFiatTransferFee,
+  getPayoutPreferences,
+  getUserFiatSummary,
   listFiatBanks,
   listFiatPayments,
   reconcileFiatPayment,
@@ -25,6 +28,7 @@ import {
   type FiatPayment,
   type FiatPaymentFlow,
   type SupportedBank,
+  type UserFiatSummary,
 } from '../../services/fiat'
 import {
   getPajStatusPresentation,
@@ -78,6 +82,8 @@ export function PayoutsPanel() {
   const [pajLoading, setPajLoading] = useState(true)
   const [pajError, setPajError] = useState<string | null>(null)
   const [busyPajId, setBusyPajId] = useState<string | null>(null)
+  const [fiatSummary, setFiatSummary] = useState<UserFiatSummary | null>(null)
+  const [hasProcuredWallet, setHasProcuredWallet] = useState(false)
 
   const loadBanks = useCallback(async () => {
     setBanksLoading(true)
@@ -118,11 +124,25 @@ export function PayoutsPanel() {
     }
   }, [])
 
+  const loadSummary = useCallback(async () => {
+    try {
+      const [sum, prefs] = await Promise.all([
+        getUserFiatSummary(),
+        getPayoutPreferences().catch(() => null),
+      ])
+      setFiatSummary(sum)
+      setHasProcuredWallet(Boolean(prefs?.has_procured_wallet))
+    } catch {
+      // summary is additive
+    }
+  }, [])
+
   useEffect(() => {
     void loadBanks()
     void loadHistory()
     void loadPajOrders()
-  }, [loadBanks, loadHistory, loadPajOrders])
+    void loadSummary()
+  }, [loadBanks, loadHistory, loadPajOrders, loadSummary])
 
   const filteredBanks = useMemo(() => {
     const query = bankQuery.trim().toLowerCase()
@@ -303,6 +323,15 @@ export function PayoutsPanel() {
 
   return (
     <div className="space-y-6">
+      {fiatSummary && (
+        <CollectionSettlementSummaryCard
+          summary={fiatSummary}
+          hasProcuredWallet={hasProcuredWallet}
+          onSettled={async () => {
+            await Promise.all([loadHistory(), loadSummary()])
+          }}
+        />
+      )}
       {submitError && (
         <p role="alert" className="rounded-card border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-950/45 dark:text-red-300">
           {submitError}

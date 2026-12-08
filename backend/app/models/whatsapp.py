@@ -25,6 +25,11 @@ class WhatsAppSession(SQLModel, table=True):
     phone_e164: str = Field(primary_key=True)
     state: str
     draft_memo: str | None = Field(default=None)
+    draft_amount_ngn: str | None = Field(default=None)
+    draft_receive_mode: str | None = Field(default=None)
+    draft_crypto_only: bool = Field(default=False)
+    context_json: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    expires_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
     updated_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
 
 
@@ -34,7 +39,26 @@ class WhatsAppMessage(SQLModel, table=True):
     message_sid: str = Field(primary_key=True)
     received_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
     reply_text: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    reply_message_id: str | None = Field(default=None, max_length=128)
+    processing_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
     replied_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+
+
+class WhatsAppOutboundMessage(SQLModel, table=True):
+    """Provider delivery state for every outbound WhatsApp message."""
+
+    __tablename__ = "whatsapp_outbound_messages"
+
+    id: UUID = Field(primary_key=True, default_factory=uuid4)
+    recipient_phone: str = Field(index=True)
+    message_type: str = Field(default="text")
+    idempotency_key: str = Field(unique=True, index=True)
+    provider_message_id: str | None = Field(default=None, max_length=128, index=True)
+    status: str = Field(default="queued", index=True)
+    payload_json: str = Field(sa_column=Column(Text, nullable=False))
+    error_json: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    created_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
+    updated_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
 
 
 class WhatsAppLinkCode(SQLModel, table=True):

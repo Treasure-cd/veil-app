@@ -9,6 +9,7 @@ import {
   getSite,
   publishSite,
   saveSiteDraft,
+  uploadSiteLogo,
   unpublishSite,
   type Site,
 } from '../services/sites'
@@ -20,6 +21,7 @@ export default function SiteEditor() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [publishing, setPublishing] = useState(false)
+  const [logoUploading, setLogoUploading] = useState(false)
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const dataRef = useRef<SitePageData | null>(null)
@@ -88,6 +90,25 @@ export default function SiteEditor() {
       setError(err instanceof Error ? err.message : 'Could not unpublish this site.')
     } finally {
       setPublishing(false)
+    }
+  }
+
+  async function handleLogoUpload(file: File) {
+    setLogoUploading(true)
+    setError(null)
+    try {
+      const result = await uploadSiteLogo(siteId, file)
+      setData((current) => {
+        if (!current) return current
+        return {
+          ...current,
+          root: { ...current.root, props: { ...current.root.props, logoUrl: result.logo_url } },
+        } as SitePageData
+      })
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Could not upload the logo.')
+    } finally {
+      setLogoUploading(false)
     }
   }
 
@@ -162,6 +183,20 @@ export default function SiteEditor() {
           <Button size="sm" loading={publishing} onClick={() => void handlePublish()}>
             {site.status === 'published' ? 'Republish' : 'Publish'}
           </Button>
+          <label className="inline-flex h-9 cursor-pointer items-center rounded-sm border border-primary/20 px-3 text-xs font-medium text-primary hover:bg-primary/5">
+            {logoUploading ? 'Uploading logo…' : 'Upload logo'}
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/svg+xml"
+              className="sr-only"
+              disabled={logoUploading}
+              onChange={(event) => {
+                const file = event.target.files?.[0]
+                event.target.value = ''
+                if (file) void handleLogoUpload(file)
+              }}
+            />
+          </label>
         </div>
       </header>
 

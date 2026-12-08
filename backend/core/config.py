@@ -1,3 +1,4 @@
+import hashlib
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field, AliasChoices, field_validator, model_validator
 from functools import lru_cache
@@ -31,7 +32,6 @@ class Settings(BaseSettings):
     USDC_MINT: str = Field(default="")
     USDT_MINT: str = Field(default="", validation_alias=AliasChoices("USDT_MINT", "SOLANA_USDT_MINT"))
     SOL_MINT: str = Field(default=NATIVE_SOL_MINT)
-    ESCROW_PROGRAM_ID: str | None = Field(default=None)
 
     @model_validator(mode="after")
     def _resolve_solana_network_defaults(self) -> "Settings":
@@ -96,7 +96,18 @@ class Settings(BaseSettings):
     WHATSAPP_DECISION_RECORDS_ENABLED: bool = Field(default=False)
     WHATSAPP_DECISION_RECORDS_STORE_TEXT: bool = Field(default=False)
     WHATSAPP_DECISION_RECORD_KEY: str | None = Field(default=None)
+    WHATSAPP_PAYMENT_RECEIVED_TEMPLATE: str | None = Field(default=None)
     JWT_SECRET: str = Field(..., min_length=32)
+    ADMIN_JWT_SECRET: str | None = Field(default=None)
+    ADMIN_SEED_WALLETS: str = Field(default="")
+    ADMIN_BOOTSTRAP_EMAIL: str | None = Field(default=None)
+    ADMIN_BOOTSTRAP_PASSWORD: str | None = Field(default=None)
+    ADMIN_ALLOWED_ORIGINS: str = Field(
+        default="http://localhost:5174,http://localhost:4174,https://admin.yourveil.xyz"
+    )
+    ADMIN_REFUND_DUAL_APPROVAL_THRESHOLD_NGN: int = Field(default=10000, ge=0)
+    ADMIN_ACCESS_TOKEN_MINUTES: int = Field(default=15, ge=1)
+    ADMIN_REFRESH_TOKEN_DAYS: int = Field(default=7, ge=1)
     FOSSAPAY_API_KEY: str = Field(...)
     FOSSAPAY_SECRET:str =Field(...)
     FOSSAPAY_WEBHOOK_SECRET:str = Field(...)
@@ -109,6 +120,14 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("GEMINI_API_KEY", "GEMINI_APIKEY"),
     )
     GEMINI_MODEL: str = Field(default="gemini-3.5-flash-lite")
+    CLOUDINARY_CLOUD_NAME: str | None = Field(default=None)
+    CLOUDINARY_API_KEY: str | None = Field(default=None)
+    CLOUDINARY_API_SECRET: str | None = Field(default=None)
+    CLOUDINARY_UPLOAD_FOLDER: str = Field(default="veil/historical-tellers")
+    TELLER_MAX_UPLOAD_BYTES: int = Field(default=2 * 1024 * 1024, ge=1024)
+    TELLER_RETENTION_DAYS: int = Field(default=1, ge=1)
+    TELLER_OCR_ENABLED: bool = Field(default=True)
+    TELLER_TESSERACT_CMD: str | None = Field(default=None)
 
     @field_validator("WHATSAPP_PAYMENT_METHODS", mode="before")
     @classmethod
@@ -136,13 +155,28 @@ class Settings(BaseSettings):
         return frozenset(self.WHATSAPP_PAYMENT_METHODS.split(","))
 
     @property
+    def effective_admin_jwt_secret(self) -> str:
+        raw = (self.ADMIN_JWT_SECRET or "").strip()
+        if len(raw) >= 32:
+            return raw
+        return hashlib.sha256(f"veil-admin-domain:{self.JWT_SECRET}".encode("utf-8")).hexdigest()
+
+    @property
+    def admin_seed_wallets_list(self) -> List[str]:
+        return [w.strip() for w in self.ADMIN_SEED_WALLETS.split(",") if w.strip()]
+
+    @property
+    def admin_allowed_origins_list(self) -> List[str]:
+        return [o.strip() for o in self.ADMIN_ALLOWED_ORIGINS.split(",") if o.strip()]
+
+    @property
     def allowed_origins_list(self) -> List[str]:
         origins = [origin.strip() for origin in self.ALLOWED_ORIGINS.split(",") if origin.strip()]
         for origin in (
             "https://yourveil.vercel.app",
             "https://www.yourveil.xyz",
             "https://yourveil.xyz",
-            "https://admin.yourveil.xyz",
+            *self.admin_allowed_origins_list,
         ):
             if origin not in origins:
                 origins.append(origin)

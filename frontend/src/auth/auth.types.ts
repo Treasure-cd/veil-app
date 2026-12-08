@@ -1,9 +1,9 @@
 export interface AuthUser {
   id: string
   address: string
+  email?: string | null
   hasWallet?: boolean
   phoneMasked?: string | null
-  isAdmin?: boolean
   createdAt: string
   updatedAt: string
 }

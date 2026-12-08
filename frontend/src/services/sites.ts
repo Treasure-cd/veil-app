@@ -6,6 +6,7 @@ export interface SiteSummary {
   name: string
   slug: string
   status: 'draft' | 'published'
+  my_role?: 'owner' | 'site_admin'
   created_at: string
   updated_at: string
   published_at: string | null
@@ -13,6 +14,13 @@ export interface SiteSummary {
 
 export interface Site extends SiteSummary {
   draft_data: SitePageData
+}
+
+export interface SiteTemplate {
+  id: string
+  name: string
+  description: string
+  tone: string
 }
 
 export interface PublicSite {
@@ -24,11 +32,19 @@ export interface PublicSite {
 
 export const listSites = () => api<SiteSummary[]>('/v1/sites')
 
-export const createSite = (name: string, slug: string) =>
+export const listSiteTemplates = () => api<SiteTemplate[]>('/v1/site-templates')
+
+export const createSite = (name: string, slug: string, templateId = 'community') =>
   api<Site>('/v1/sites', {
     method: 'POST',
-    body: JSON.stringify({ name, slug }),
+    body: JSON.stringify({ name, slug, template_id: templateId }),
   })
+
+export const uploadSiteLogo = async (siteId: string, file: File) => {
+  const form = new FormData()
+  form.append('file', file)
+  return api<{ logo_url: string }>(`/v1/sites/${siteId}/logo`, { method: 'POST', body: form })
+}
 
 export const getSite = (siteId: string) => api<Site>(`/v1/sites/${siteId}`)
 

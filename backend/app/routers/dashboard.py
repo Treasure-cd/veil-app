@@ -15,6 +15,7 @@ from app.models.payment import (
 )
 from app.models.user import User
 from app.routers.dependencies import get_current_user
+from app.services.settlement_accounting import compute_user_fiat_summary
 from core.config import settings
 from core.session import get_session
 
@@ -313,6 +314,7 @@ async def get_dashboard(
     vault_locked_ngn = vault_total_result.scalar_one()
 
     recent_activity = await _load_recent_activity(db, uid, ngn)
+    fiat_summary = await compute_user_fiat_summary(db, user_id=uid)
 
     volume = _number(volume_30d)
     previous_volume = _number(volume_prev_30d)
@@ -327,6 +329,7 @@ async def get_dashboard(
         "awaiting_claim_ngn": _fmt(awaiting[1]),
         "vault_locked_ngn": _fmt(vault_locked_ngn),
         "avg_payment_ngn": _fmt(avg_payment),
+        "fiat_summary": fiat_summary,
         "daily_volume": daily_volume,
         "by_channel": by_channel,
         "by_privacy": by_privacy,

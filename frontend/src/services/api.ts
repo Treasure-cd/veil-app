@@ -39,20 +39,30 @@ async function readError(res: Response): Promise<string> {
   return `Request failed (${res.status})`
 }
 
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers)
-  headers.set('Content-Type', 'application/json')
+export function apiBaseUrl(): string {
+  return BASE_URL
+}
 
+export async function apiRawFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers)
   const token = config.getToken()
   if (token) headers.set('Authorization', `Bearer ${token}`)
 
   const res = await fetch(`${BASE_URL}/${path.replace(/^\/+/, '')}`, { ...init, headers })
 
   if (!res.ok) {
-    // A 401 while we had a token means it expired or was rejected: drop the session.
     if (res.status === 401 && token) config.onUnauthorized()
     throw new ApiError(res.status, await readError(res))
   }
 
+  return res
+}
+
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers)
+  if (!(init.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+  const res = await apiRawFetch(path, { ...init, headers })
   return res.json() as Promise<T>
 }

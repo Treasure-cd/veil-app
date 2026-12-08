@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router'
 import { ArrowSquareOut, Globe, Plus } from '@phosphor-icons/react'
 import { Button } from '../components/ui/Button'
 import { slugifySiteName } from '../lib/siteSlug'
-import { createSite, listSites, type SiteSummary } from '../services/sites'
+import { createSite, listSiteTemplates, listSites, type SiteSummary, type SiteTemplate } from '../services/sites'
 
 export default function Sites() {
   const navigate = useNavigate()
@@ -11,6 +11,8 @@ export default function Sites() {
   const [name, setName] = useState('')
   const [slug, setSlug] = useState('')
   const [slugTouched, setSlugTouched] = useState(false)
+  const [templates, setTemplates] = useState<SiteTemplate[]>([])
+  const [templateId, setTemplateId] = useState('community')
   const [loading, setLoading] = useState(true)
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -30,12 +32,16 @@ export default function Sites() {
     void loadSites()
   }, [loadSites])
 
+  useEffect(() => {
+    void listSiteTemplates().then(setTemplates).catch(() => undefined)
+  }, [])
+
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setCreating(true)
     setError(null)
     try {
-      const site = await createSite(name.trim(), slugifySiteName(slug))
+      const site = await createSite(name.trim(), slugifySiteName(slug), templateId)
       navigate(`/sites/${site.id}/edit`)
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Could not create your site.')
@@ -62,6 +68,24 @@ export default function Sites() {
             <h2 className="font-semibold text-primary">Create a site</h2>
             <p className="text-xs text-foreground/50">Start with a name and a shareable address.</p>
           </div>
+        </div>
+
+        <div className="mb-5 grid gap-3 md:grid-cols-3">
+          {(templates.length ? templates : [
+            { id: 'community', name: 'Community & events', description: 'Warm and welcoming.', tone: 'Warm' },
+            { id: 'storefront', name: 'Storefront', description: 'Bold and practical.', tone: 'Bold' },
+            { id: 'professional', name: 'Professional profile', description: 'Calm and credible.', tone: 'Calm' },
+          ]).map((template) => (
+            <button
+              key={template.id}
+              type="button"
+              onClick={() => setTemplateId(template.id)}
+              className={`rounded-card border p-4 text-left transition ${templateId === template.id ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-primary/10 hover:border-primary/30'}`}
+            >
+              <span className="text-sm font-semibold text-primary">{template.name}</span>
+              <span className="mt-1 block text-xs leading-relaxed text-foreground/55">{template.description}</span>
+            </button>
+          ))}
         </div>
 
         <form onSubmit={handleCreate} className="grid gap-4 md:grid-cols-[1fr_1fr_auto] md:items-end">
@@ -153,6 +177,18 @@ export default function Sites() {
                     className="inline-flex h-9 items-center rounded-sm bg-primary-action px-3 text-sm font-medium text-white hover:bg-primary-action-hover"
                   >
                     Edit page
+                  </Link>
+                  <Link
+                    to={`/sites/${site.id}/collections`}
+                    className="inline-flex h-9 items-center rounded-sm border border-primary/20 px-3 text-sm font-medium text-primary hover:bg-primary/5"
+                  >
+                    Collections
+                  </Link>
+                  <Link
+                    to={`/sites/${site.id}/insights`}
+                    className="inline-flex h-9 items-center rounded-sm border border-primary/20 px-3 text-sm font-medium text-primary hover:bg-primary/5"
+                  >
+                    Insights
                   </Link>
                   {site.status === 'published' && (
                     <a

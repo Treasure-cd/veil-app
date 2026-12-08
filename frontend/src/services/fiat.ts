@@ -40,9 +40,63 @@ export interface FiatPayment {
   settlementAmount?: string | null
   totalDebited?: string | null
   route?: string | null
+  splitCode?: string | null
+  sourceWalletId?: string | null
   bankCode?: string | null
   failureReason?: string | null
   updatedAt?: string | null
+}
+
+export interface UserFiatSummary {
+  grossCollectedNgn: string
+  totalSettledNgn: string
+  checkoutFeesNgn: string
+  payoutFeesNgn: string
+  masterWallet: {
+    collectedGrossNgn: string
+    checkoutFeesNgn: string
+    netReceivableNgn: string
+    settledNgn: string
+    processingNgn: string
+    refundedNgn: string
+    pendingBalanceNgn: string
+    pendingIntentCount: number
+  }
+  procuredWallet: {
+    collectedGrossNgn: string
+    checkoutFeesNgn: string
+    netReceivableNgn: string
+    settledNgn: string
+    heldBalanceNgn: string
+    pendingIntentCount: number
+  }
+  pajSettledNgn: string
+}
+
+export interface PayoutPreferences {
+  payout_mode: 'immediate' | 'scheduled'
+  payout_schedule: 'daily' | 'weekly' | null
+  payout_min_ngn: number
+  last_scheduled_payout_at: string | null
+  has_procured_wallet: boolean
+}
+
+export interface UserFossaPayWallet {
+  status: string
+  wallet_id: string | null
+  split_code: string | null
+  bank_name: string | null
+  bank_code: string | null
+  account_number: string | null
+  payout_mode: 'immediate' | 'scheduled'
+  payout_schedule: 'daily' | 'weekly' | null
+}
+
+export interface UserWalletBalance {
+  wallet_id: string
+  balance: string | null
+  currency: string
+  as_of: string
 }
 
 export interface SupportedBank {
@@ -124,6 +178,61 @@ export function reconcileIntentFiatCheckout(intentId: string) {
     `/v1/payments/intents/${encodeURIComponent(intentId)}/fiat-checkout/reconcile`,
     { method: 'POST' },
   )
+}
+
+export function getUserFiatSummary() {
+  return api<UserFiatSummary>('/v1/payments/fiat/summary')
+}
+
+export function settlePendingFiat(includeProcuredWallet = false) {
+  return api<{ payoutsCreated: unknown[]; settledIntentCount: number; totalSettledNgn: string }>(
+    '/v1/payments/fiat/settle-pending',
+    {
+      method: 'POST',
+      body: JSON.stringify({ includeProcuredWallet }),
+    },
+  )
+}
+
+export function getPayoutPreferences() {
+  return api<PayoutPreferences>('/v1/settings/payout-preferences')
+}
+
+export function updatePayoutPreferences(payload: {
+  payout_mode: 'immediate' | 'scheduled'
+  payout_schedule?: 'daily' | 'weekly' | null
+  payout_min_ngn?: number
+}) {
+  return api<PayoutPreferences>('/v1/settings/payout-preferences', {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function getUserFossaPayWallet() {
+  return api<UserFossaPayWallet>('/v1/settings/fossapay-wallet')
+}
+
+export function procureUserFossaPayWallet(profile: {
+  firstName: string
+  lastName: string
+  middleName?: string
+  emailAddress: string
+  mobileNumber: string
+  dateOfBirth: string
+  address: string
+  city: string
+  country: string
+  consent: boolean
+}) {
+  return api<UserFossaPayWallet>('/v1/settings/fossapay-wallet', {
+    method: 'POST',
+    body: JSON.stringify(profile),
+  })
+}
+
+export function getUserFossaPayWalletBalance() {
+  return api<UserWalletBalance>('/v1/settings/fossapay-wallet/balance')
 }
 
 export function getFiatStatusPresentation(

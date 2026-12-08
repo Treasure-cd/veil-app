@@ -26,6 +26,8 @@ async def create_payment_intent(
     allow_fiat_checkout: bool = True,
     settlement_target: Literal["crypto", "fiat"] = "crypto",
     bank_account_id: UUID | None = None,
+    site_collection_id: UUID | None = None,
+    commit: bool = True,
 ) -> PaymentIntent:
     """Create a locked NGN payment request for API routes and integrations."""
     rates = await get_rates()
@@ -45,6 +47,7 @@ async def create_payment_intent(
     now = datetime.now(timezone.utc)
     intent = PaymentIntent(
         user_id=user_id,
+        site_collection_id=site_collection_id,
         merchant_ref=merchant_ref,
         mint=settings.USDC_MINT if token == "USDC" else settings.SOL_MINT,
         amount_atomic=str(atomic),
@@ -80,6 +83,7 @@ async def create_payment_intent(
             "allowFiatCheckout": allow_fiat_checkout,
         },
     )
-    await db.commit()
+    if commit:
+        await db.commit()
     await db.refresh(intent)
     return intent
