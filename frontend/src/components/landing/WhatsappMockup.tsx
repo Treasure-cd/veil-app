@@ -67,7 +67,7 @@ function Bubble({ msg }: { msg: Msg }) {
               <p className="text-[10px] text-foreground/50">Custom waistbeads</p>
             </div>
             <p className="font-mono text-[10px] text-primary underline decoration-primary/30">
-              veil.app/pay/w8b4
+              yourveil.xyz/pay/w8b4
             </p>
           </div>
         )}

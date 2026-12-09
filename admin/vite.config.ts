@@ -17,7 +17,9 @@ export default defineConfig(({ mode }) => {
   const rpcUrl =
     readVar('SOLANA_RPC_URL', 'VITE_SOLANA_RPC_URL')?.trim() ||
     (network === 'devnet' ? 'https://api.devnet.solana.com' : 'https://api.mainnet-beta.solana.com')
-  const apiUrl = readVar('API_URL', 'VITE_API_URL')?.trim() ?? ''
+  const rawApiUrl = readVar('API_URL', 'VITE_API_URL')?.trim() ?? ''
+  const apiUrl =
+    rawApiUrl && !/^https?:\/\//i.test(rawApiUrl) ? `https://${rawApiUrl}` : rawApiUrl
 
   const processEnvValues = {
     API_URL: apiUrl,

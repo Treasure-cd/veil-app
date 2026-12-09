@@ -47,7 +47,7 @@ export function PoweredByVeilFooter({
         )}
 
         <a
-          href="https://veil.xyz"
+          href="https://yourveil.xyz"
           target="_blank"
           rel="noopener noreferrer"
           onClick={interactivePreview ? (e) => e.preventDefault() : undefined}

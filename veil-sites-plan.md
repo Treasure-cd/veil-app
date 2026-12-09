@@ -4,7 +4,7 @@
 
 ## Summary
 
-Add a no-code Veil Sites feature: users create one or more branded public pages at `veil.xyz/{slug}`, design them with a drag-and-drop editor, and publish them without forced Veil styling. Each published page has only a small, unobtrusive “Powered by Veil” attribution. Use Puck with a Veil-owned component library, persist structured page JSON in the existing Postgres database, and render only published data through the existing React application.
+Add a no-code Veil Sites feature: users create one or more branded public pages at `yourveil.xyz/{slug}`, design them with a drag-and-drop editor, and publish them without forced Veil styling. Each published page has only a small, unobtrusive “Powered by Veil” attribution. Use Puck with a Veil-owned component library, persist structured page JSON in the existing Postgres database, and render only published data through the existing React application.
 
 The initial release provides broad visual customization (section ordering, layouts, colors, typography, spacing, backgrounds, and image URLs) while excluding arbitrary user-authored HTML, CSS, or JavaScript. File uploads, multiple pages per site, custom domains, collaboration, and SEO-grade server rendering are deferred.
 
@@ -24,7 +24,7 @@ The initial release provides broad visual customization (section ordering, layou
 **Constraints**:
 - Continue using Veil’s existing wallet/JWT authentication for management actions.
 - Public content is untrusted. Render only registered components, validate payload shape/size, and never execute arbitrary site-authored code.
-- Use a root-path slug URL (`veil.xyz/{slug}`); reserve existing application paths and prevent conflicting slugs.
+- Use a root-path slug URL (`yourveil.xyz/{slug}`); reserve existing application paths and prevent conflicting slugs.
 - Keep all existing Veil routes working. Public-site routes must not inherit the authenticated dashboard layout.
 - The Vite SPA fallback already exists; public pages are client-rendered in this release. Do not promise search/social crawler rendering parity.
 - The Veil attribution is required but visually minimal; do not impose Veil logos, colors, or templates on the site's design.
@@ -181,7 +181,7 @@ frontend/src/
 
 This is a feature addition to an existing SPA/API, not a framework migration. Validate the following observable journeys:
 
-1. An authenticated user creates a site and receives a normalized, unique `veil.xyz/{slug}` URL; a reserved or claimed slug produces a clear error.
+1. An authenticated user creates a site and receives a normalized, unique `yourveil.xyz/{slug}` URL; a reserved or claimed slug produces a clear error.
 2. The owner can reorder sections, change visual styles, save a draft, and preview it; the canvas includes no forced Veil branding.
 3. Before publish, public lookup returns no draft. After publish, the public route renders the published snapshot without login and shows only a small “Powered by Veil” footer.
 4. An unrelated authenticated user cannot read or modify another owner's site. Unpublishing removes public content.
@@ -204,5 +204,5 @@ Run `pnpm --dir frontend build` and `pnpm --dir frontend lint`, plus the backend
 | REQ-003 | The owner can visually arrange and customize a page with drag-and-drop blocks and styling controls. | 1.1, 4.1, 4.2 | `frontend/src/components/sites/builder/config.tsx`, `frontend/src/pages/SiteEditor.tsx` |
 | REQ-004 | Published pages have no forced Veil brand styling and show only a small “Powered by Veil” attribution. | 4.1, 5.2 | `frontend/src/components/sites/builder/`, `frontend/src/pages/PublicSite.tsx` |
 | REQ-005 | Drafts can be saved and previewed; publishing exposes a stable published snapshot, and unpublishing hides it. | 2.1, 2.2, 2.3, 4.2, 5.1 | `backend/app/models/site.py`, `backend/app/services/sites.py`, `backend/app/routers/sites.py`, `frontend/src/pages/SiteEditor.tsx` |
-| REQ-006 | Anyone can visit a published site at `veil.xyz/{slug}` without authenticating. | 2.3, 5.1, 5.2 | `backend/app/routers/sites.py`, `frontend/src/App.tsx`, `frontend/src/pages/PublicSite.tsx` |
+| REQ-006 | Anyone can visit a published site at `yourveil.xyz/{slug}` without authenticating. | 2.3, 5.1, 5.2 | `backend/app/routers/sites.py`, `frontend/src/App.tsx`, `frontend/src/pages/PublicSite.tsx` |
 | REQ-007 | Public rendering is responsive and limited to validated, registered components rather than arbitrary executable code. | 2.2, 2.3, 4.1, 4.2, 5.2 | `backend/app/services/sites.py`, `backend/app/routers/sites.py`, `frontend/src/components/sites/builder/`, `frontend/src/pages/PublicSite.tsx` |

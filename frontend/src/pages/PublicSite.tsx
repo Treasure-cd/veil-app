@@ -90,7 +90,7 @@ export default function PublicSitePage() {
                 <ArrowClockwise size={16} /> Try again
               </button>
               <a
-                href="https://veil.xyz"
+                href="https://yourveil.xyz"
                 className="inline-flex h-10 items-center rounded-md border border-neutral-300 px-4 text-sm font-medium text-neutral-800 transition-colors hover:bg-neutral-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
               >
                 Go to Veil
@@ -120,7 +120,7 @@ export default function PublicSitePage() {
                 <Receipt size={16} /> View my receipts
               </Link>
               <a
-                href="https://veil.xyz"
+                href="https://yourveil.xyz"
                 className="inline-flex h-10 items-center rounded-md border border-neutral-300 px-4 text-sm font-medium text-neutral-800 transition-colors hover:bg-neutral-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
               >
                 Learn about Veil

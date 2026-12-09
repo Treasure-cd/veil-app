@@ -33,7 +33,7 @@ python -m app.cli provision-uniuyo-csc \
 | `--owner-wallet` | `None` | Existing Veil Solana wallet address to own the site. |
 | `--owner-id` | `None` | Existing Veil user UUID to own the site. |
 | `--create-owner-if-missing` | `False` | Only with `--owner-wallet`: creates the `User` row if they have not signed in yet. |
-| `--slug` | `uniuyo-csc` | Public URL path (`veil.xyz/<slug>`). |
+| `--slug` | `uniuyo-csc` | Public URL path (`yourveil.xyz/<slug>`). |
 | `--name` | `Department of Computer Science, University of Uyo` | Display name of the site. |
 | `--logo-url` | `/brands/uniuyo-csc-crest.svg` | Initial crest/logo URL (root-relative `/brands/...` or `https://...`). |
 | `--publish` | `False` | Publishes the site page immediately; omit to leave the site as a draft. |

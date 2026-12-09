@@ -42,8 +42,8 @@ describe('safeSiteLinkUrl', () => {
   })
 
   it('accepts http and https external URLs', () => {
-    expect(safeSiteLinkUrl('https://veil.xyz/docs')).toEqual({
-      href: 'https://veil.xyz/docs',
+    expect(safeSiteLinkUrl('https://yourveil.xyz/docs')).toEqual({
+      href: 'https://yourveil.xyz/docs',
       external: true,
     })
   })
@@ -72,14 +72,14 @@ describe('buildWhatsAppCollectionShareUrl', () => {
       siteName: 'Faculty of Science',
       collectionName: '2026 Dues',
       amountNgn: 5000,
-      publicUrl: 'https://veil.xyz/science/collections/dues-2026',
+      publicUrl: 'https://yourveil.xyz/science/collections/dues-2026',
       siteSlug: 'science',
       collectionSlug: 'dues-2026',
     })
     expect(url.startsWith('https://wa.me/?text=')).toBe(true)
     const decoded = decodeURIComponent(url.replace('https://wa.me/?text=', ''))
     expect(decoded).toContain('Faculty of Science — 2026 Dues')
-    expect(decoded).toContain('https://veil.xyz/science/collections/dues-2026')
+    expect(decoded).toContain('https://yourveil.xyz/science/collections/dues-2026')
     expect(decoded).toContain('pay science/dues-2026')
   })
 })
