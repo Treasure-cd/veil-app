@@ -36,6 +36,18 @@ from main import app
 APP_SECRET = "test-meta-app-secret"
 
 
+def _sent_text(call) -> str:
+    """Return the outbound text, whether sent as a text body or an interactive payload."""
+    kwargs = call.kwargs
+    body = kwargs.get("body")
+    if body:
+        return str(body)
+    message = kwargs.get("message") or {}
+    interactive = message.get("interactive") if isinstance(message, dict) else None
+    return str(((interactive or {}).get("body") or {}).get("text") or "")
+
+
+
 class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         _graph_phone_cache.clear()
@@ -81,6 +93,32 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
                                         "id": message_id,
                                         "type": "text",
                                         "text": {"body": text},
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ],
+        }
+
+    def _button_payload(self, button_id: str, title: str, message_id: str) -> dict:
+        return {
+            "object": "whatsapp_business_account",
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "messages": [
+                                    {
+                                        "from": "2348012345678",
+                                        "id": message_id,
+                                        "type": "interactive",
+                                        "interactive": {
+                                            "type": "button_reply",
+                                            "button_reply": {"id": button_id, "title": title},
+                                        },
                                     }
                                 ]
                             }
@@ -369,8 +407,8 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(retry_response.status_code, 200)
         self.assertEqual(send_reply.await_count, 2)
         self.assertEqual(
-            send_reply.await_args_list[0].kwargs["body"],
-            send_reply.await_args_list[1].kwargs["body"],
+            _sent_text(send_reply.await_args_list[0]),
+            _sent_text(send_reply.await_args_list[1]),
         )
         create_intent.assert_awaited_once()
 
@@ -386,7 +424,7 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
             patch.object(settings, "WHATSAPP_PRIVATE_PAYMENTS", False),
             patch(
                 "app.routers.whatsapp._send_whatsapp",
-                new=AsyncMock(),
+                new=AsyncMock(return_value="wamid.test"),
             ) as send_reply,
             patch(
                 "app.routers.whatsapp.create_payment_intent",
@@ -400,8 +438,8 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(duplicate_response.status_code, 200)
         send_reply.assert_awaited_once()
         self.assertEqual(send_reply.await_args.kwargs["to_number"], "2348012345678")
-        self.assertIn(f"{settings.FRONTEND_URL.rstrip('/')}/pay/{intent.id}", send_reply.await_args.kwargs["body"])
-        self.assertIn("Checkout link:", send_reply.await_args.kwargs["body"])
+        self.assertIn(f"{settings.FRONTEND_URL.rstrip('/')}/pay/{intent.id}", _sent_text(send_reply.await_args))
+        self.assertIn("Checkout link:", _sent_text(send_reply.await_args))
         create_intent.assert_awaited_once()
         self.assertEqual(create_intent.await_args.kwargs["token"], "USDC")
         self.assertEqual(create_intent.await_args.kwargs["receive_mode"], "public")
@@ -422,7 +460,7 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
             patch.object(settings, "WHATSAPP_PRIVATE_PAYMENTS", False),
             patch(
                 "app.routers.whatsapp._send_whatsapp",
-                new=AsyncMock(),
+                new=AsyncMock(return_value="wamid.test"),
             ) as send_reply,
             patch(
                 "app.routers.whatsapp.create_payment_intent",
@@ -433,8 +471,8 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.status_code, 200)
         send_reply.assert_awaited_once()
-        self.assertIn("private USDC only", send_reply.await_args.kwargs["body"])
-        self.assertIn(f"{settings.FRONTEND_URL.rstrip('/')}/pay/{intent.id}", send_reply.await_args.kwargs["body"])
+        self.assertIn("private USDC only", _sent_text(send_reply.await_args))
+        self.assertIn(f"{settings.FRONTEND_URL.rstrip('/')}/pay/{intent.id}", _sent_text(send_reply.await_args))
         create_intent.assert_awaited_once()
         self.assertEqual(create_intent.await_args.kwargs["receive_mode"], "private")
         self.assertFalse(create_intent.await_args.kwargs["allow_fiat_checkout"])
@@ -471,13 +509,13 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
             patch.object(settings, "WHATSAPP_APP_SECRET", APP_SECRET),
             patch.object(settings, "WHATSAPP_ACCESS_TOKEN", "test-access-token"),
             patch.object(settings, "WHATSAPP_PHONE_NUMBER_ID", "123456789"),
-            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock()) as send_reply,
+            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock(return_value="wamid.test")) as send_reply,
         ):
             response = self._post_signed_payload(payload)
 
         self.assertEqual(response.status_code, 200)
         send_reply.assert_awaited_once()
-        reply_body = send_reply.await_args.kwargs["body"]
+        reply_body = _sent_text(send_reply.await_args)
         prefix = f"{settings.FRONTEND_URL.rstrip('/')}/settings?whatsapp_setup="
         self.assertIn(prefix, reply_body)
         setup_token = reply_body.split(prefix, 1)[1].split()[0]
@@ -512,7 +550,7 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(complete.json()["phone_masked"], "+234••••••8888")
         notify_reply.assert_awaited_once()
         self.assertEqual(notify_reply.await_args.kwargs["to_number"], "+2348099998888")
-        self.assertIn("Your WhatsApp is now linked to", notify_reply.await_args.kwargs["body"])
+        self.assertIn("Your WhatsApp is now linked to", _sent_text(notify_reply.await_args))
 
         status_resp = self.client.get("/v1/whatsapp/status", headers=headers)
         self.assertEqual(status_resp.status_code, 200)
@@ -659,12 +697,12 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
         }
         with (
             patch.object(settings, "WHATSAPP_APP_SECRET", APP_SECRET),
-            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock()) as send_reply,
+            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock(return_value="wamid.test")) as send_reply,
         ):
             webhook_resp = self._post_signed_payload(payload)
 
         self.assertEqual(webhook_resp.status_code, 200)
-        self.assertIn("Your WhatsApp is now linked to", send_reply.await_args.kwargs["body"])
+        self.assertIn("Your WhatsApp is now linked to", _sent_text(send_reply.await_args))
         replay_setup = self.client.get("/v1/whatsapp/setup/pending-tok-1", headers=self._auth_headers(self.user))
         self.assertEqual(replay_setup.status_code, 410)
 
@@ -694,7 +732,7 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(settings, "WHATSAPP_APP_SECRET", APP_SECRET),
-            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock()),
+            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock(return_value="wamid.test")),
             patch("app.routers.whatsapp.create_payment_intent", new=AsyncMock(return_value=intent)),
             patch(
                 "app.routers.whatsapp.parse_message_with_gemini",
@@ -717,7 +755,7 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
             patch.object(settings, "WHATSAPP_APP_SECRET", APP_SECRET),
             patch.object(settings, "WHATSAPP_PAYMENT_METHODS", "usdc,fossapay"),
             patch.object(settings, "WHATSAPP_PRIVATE_PAYMENTS", False),
-            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock()) as send_reply,
+            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock(return_value="wamid.test")) as send_reply,
             patch(
                 "app.routers.whatsapp.parse_message_with_gemini",
                 new=AsyncMock(
@@ -749,7 +787,7 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(create_intent.await_args.kwargs["memo"], "Chidi sneakers")
         self.assertEqual(create_intent.await_args.kwargs["receive_mode"], "private")
         self.assertFalse(create_intent.await_args.kwargs["allow_fiat_checkout"])
-        self.assertIn("private USDC only", send_reply.await_args.kwargs["body"])
+        self.assertIn("private USDC only", _sent_text(send_reply.await_args))
 
     async def test_fallback_message_uses_gemini_for_recent_payments_and_awaiting_amount(self) -> None:
         recent_payload = self._payload(
@@ -758,7 +796,7 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
         )
         with (
             patch.object(settings, "WHATSAPP_APP_SECRET", APP_SECRET),
-            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock()) as send_reply,
+            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock(return_value="wamid.test")) as send_reply,
             patch(
                 "app.routers.whatsapp.parse_message_with_gemini",
                 new=AsyncMock(
@@ -777,15 +815,16 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
             recent_resp = self._post_signed_payload(recent_payload)
 
         self.assertEqual(recent_resp.status_code, 200)
-        self.assertIn("No payments yet.", send_reply.await_args.kwargs["body"])
+        self.assertIn("No payments yet.", _sent_text(send_reply.await_args))
 
         ask_payload = self._payload("link for generator", "wamid-gemini-draft")
         amount_payload = self._payload("twenty thousand naira", "wamid-gemini-amount")
+        confirm_payload = self._button_payload("confirm_payment", "Create link", "wamid-gemini-confirm")
         intent = self._payment_intent(receive_mode="public", allow_fiat_checkout=True)
 
         with (
             patch.object(settings, "WHATSAPP_APP_SECRET", APP_SECRET),
-            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock()) as send_reply2,
+            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock(return_value="wamid.test")) as send_reply2,
             patch(
                 "app.routers.whatsapp.parse_message_with_gemini",
                 new=AsyncMock(
@@ -818,9 +857,11 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
         ):
             ask_resp = self._post_signed_payload(ask_payload)
             amount_resp = self._post_signed_payload(amount_payload)
+            confirm_resp = self._post_signed_payload(confirm_payload)
 
         self.assertEqual(ask_resp.status_code, 200)
         self.assertEqual(amount_resp.status_code, 200)
+        self.assertEqual(confirm_resp.status_code, 200)
         self.assertEqual(gemini_amount.await_count, 2)
         self.assertEqual(
             gemini_amount.await_args_list[1].args,
@@ -829,7 +870,7 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(gemini_amount.await_args_list[1].kwargs, {"awaiting_amount": True})
         self.assertEqual(create_intent.await_args.kwargs["amount_ngn"], Decimal("20000"))
         self.assertEqual(create_intent.await_args.kwargs["memo"], "generator")
-        self.assertIn("Checkout link:", send_reply2.await_args.kwargs["body"])
+        self.assertIn("Checkout link:", _sent_text(send_reply2.await_args))
 
     async def test_word_amount_with_link_keyword_uses_gemini(self) -> None:
         payload = self._payload(
@@ -840,7 +881,7 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(settings, "WHATSAPP_APP_SECRET", APP_SECRET),
-            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock()) as send_reply,
+            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock(return_value="wamid.test")) as send_reply,
             patch(
                 "app.routers.whatsapp.parse_message_with_gemini",
                 new=AsyncMock(
@@ -868,7 +909,7 @@ class WhatsAppWebhookTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(create_intent.await_args.kwargs["memo"], "shoes")
         self.assertEqual(create_intent.await_args.kwargs["receive_mode"], "private")
         self.assertFalse(create_intent.await_args.kwargs["allow_fiat_checkout"])
-        self.assertIn("private USDC only", send_reply.await_args.kwargs["body"])
+        self.assertIn("private USDC only", _sent_text(send_reply.await_args))
 
 
 if __name__ == "__main__":
