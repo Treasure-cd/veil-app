@@ -11,6 +11,7 @@ import {
   Lightning,
   Receipt,
 } from '@phosphor-icons/react'
+import { PoweredByVeilFooter } from '../components/sites/PoweredByVeilFooter'
 import {
   clearPendingCollectionCheckout,
   inferFieldAutocomplete,
@@ -61,35 +62,11 @@ function PublicCollectionFooter({
   showBackToSite: boolean
 }) {
   return (
-    <footer className="mt-auto px-4 py-6 text-center" aria-label="Collection footer">
-      <div className="mx-auto flex max-w-xl flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-neutral-500">
-        {showBackToSite && siteSlug && (
-          <>
-            <Link
-              to={`/${siteSlug}`}
-              className="inline-flex items-center gap-1 font-medium text-neutral-700 transition-colors hover:text-neutral-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
-            >
-              <ArrowLeft size={13} aria-hidden="true" />
-              Back to {siteName || 'organization page'}
-            </Link>
-            <span aria-hidden="true" className="text-neutral-300">·</span>
-          </>
-        )}
-        <Link
-          to="/my-collections"
-          className="font-medium text-neutral-700 transition-colors hover:text-neutral-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
-        >
-          Track payments & receipts
-        </Link>
-        <span aria-hidden="true" className="text-neutral-300">·</span>
-        <a
-          href="https://veil.xyz"
-          className="text-neutral-500 transition-colors hover:text-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
-        >
-          Powered by Veil
-        </a>
-      </div>
-    </footer>
+    <PoweredByVeilFooter
+      backToSiteSlug={showBackToSite ? siteSlug : undefined}
+      backToSiteName={siteName}
+      surfaceBg="transparent"
+    />
   )
 }
 

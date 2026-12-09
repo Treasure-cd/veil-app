@@ -14,6 +14,7 @@ import {
 } from '@phosphor-icons/react'
 import { safeSiteLinkUrl } from '../../../lib/publicCollectionUx'
 import type { PublicSiteCollection } from '../../../services/sites'
+import { PoweredByVeilFooter } from '../PoweredByVeilFooter'
 import {
   buttonRadiusClass,
   containerMaxWidthClass,
@@ -482,6 +483,9 @@ export function SiteRenderer({
           </div>
         </section>
       </main>
+      {interactivePreview && (
+        <PoweredByVeilFooter interactivePreview surfaceBg={surfaceBg} />
+      )}
     </div>
   )
 }
