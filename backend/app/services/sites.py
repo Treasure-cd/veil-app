@@ -17,48 +17,228 @@ from app.services.site_templates import get_template_data
 from app.models.user import User
 
 ALLOWED_COMPONENT_TYPES = frozenset(
-    {"Hero", "TextBlock", "ImageBlock", "ButtonBlock", "ColumnsBlock", "SpacerBlock"}
+    {
+        "Hero",
+        "StatsStrip",
+        "FeatureGrid",
+        "ScheduleBlock",
+        "TeamBlock",
+        "FaqBlock",
+        "ContactBanner",
+        "TextBlock",
+        "ImageBlock",
+        "ButtonBlock",
+        "ColumnsBlock",
+        "SpacerBlock",
+    }
 )
 COMPONENT_PROPS = {
     "Hero": frozenset(
         {
             "id",
+            "eyebrow",
             "title",
             "subtitle",
+            "badgeText",
+            "primaryCtaLabel",
+            "primaryCtaUrl",
+            "secondaryCtaLabel",
+            "secondaryCtaUrl",
             "imageUrl",
             "backgroundColor",
             "textColor",
+            "accentColor",
             "alignment",
+            "layout",
+            "surfaceStyle",
             "spacing",
             "headingSize",
         }
     ),
+    "StatsStrip": frozenset(
+        {
+            "id",
+            "stat1Value",
+            "stat1Label",
+            "stat2Value",
+            "stat2Label",
+            "stat3Value",
+            "stat3Label",
+            "stat4Value",
+            "stat4Label",
+            "backgroundColor",
+            "textColor",
+            "accentColor",
+        }
+    ),
+    "FeatureGrid": frozenset(
+        {
+            "id",
+            "eyebrow",
+            "title",
+            "subtitle",
+            "card1Tag",
+            "card1Title",
+            "card1Body",
+            "card2Tag",
+            "card2Title",
+            "card2Body",
+            "card3Tag",
+            "card3Title",
+            "card3Body",
+            "backgroundColor",
+            "textColor",
+            "accentColor",
+        }
+    ),
+    "ScheduleBlock": frozenset(
+        {
+            "id",
+            "eyebrow",
+            "title",
+            "subtitle",
+            "event1Date",
+            "event1Title",
+            "event1Meta",
+            "event1Body",
+            "event2Date",
+            "event2Title",
+            "event2Meta",
+            "event2Body",
+            "event3Date",
+            "event3Title",
+            "event3Meta",
+            "event3Body",
+            "event4Date",
+            "event4Title",
+            "event4Meta",
+            "event4Body",
+            "backgroundColor",
+            "textColor",
+            "accentColor",
+        }
+    ),
+    "TeamBlock": frozenset(
+        {
+            "id",
+            "eyebrow",
+            "title",
+            "subtitle",
+            "member1Name",
+            "member1Role",
+            "member1Bio",
+            "member1ImageUrl",
+            "member2Name",
+            "member2Role",
+            "member2Bio",
+            "member2ImageUrl",
+            "member3Name",
+            "member3Role",
+            "member3Bio",
+            "member3ImageUrl",
+            "member4Name",
+            "member4Role",
+            "member4Bio",
+            "member4ImageUrl",
+            "backgroundColor",
+            "textColor",
+            "accentColor",
+        }
+    ),
+    "FaqBlock": frozenset(
+        {
+            "id",
+            "eyebrow",
+            "title",
+            "subtitle",
+            "faq1Question",
+            "faq1Answer",
+            "faq2Question",
+            "faq2Answer",
+            "faq3Question",
+            "faq3Answer",
+            "faq4Question",
+            "faq4Answer",
+            "backgroundColor",
+            "textColor",
+            "accentColor",
+        }
+    ),
+    "ContactBanner": frozenset(
+        {
+            "id",
+            "eyebrow",
+            "title",
+            "subtitle",
+            "email",
+            "location",
+            "hours",
+            "primaryCtaLabel",
+            "primaryCtaUrl",
+            "secondaryCtaLabel",
+            "secondaryCtaUrl",
+            "backgroundColor",
+            "textColor",
+            "accentColor",
+        }
+    ),
     "TextBlock": frozenset(
-        {"id", "title", "body", "textColor", "alignment", "spacing", "textSize"}
+        {"id", "eyebrow", "title", "body", "backgroundColor", "textColor", "alignment", "spacing", "textSize"}
     ),
     "ImageBlock": frozenset({"id", "imageUrl", "alt", "caption", "width"}),
     "ButtonBlock": frozenset(
         {"id", "label", "url", "backgroundColor", "textColor", "alignment"}
     ),
     "ColumnsBlock": frozenset(
-        {"id", "leftTitle", "leftBody", "rightTitle", "rightBody", "backgroundColor", "textColor"}
+        {"id", "eyebrow", "leftTitle", "leftBody", "rightTitle", "rightBody", "backgroundColor", "textColor", "accentColor"}
     ),
     "SpacerBlock": frozenset({"id", "size"}),
 }
-ROOT_PROPS = frozenset({"title", "backgroundColor", "textColor", "fontFamily", "pageWidth", "logoUrl"})
-COLOR_PROPS = frozenset({"backgroundColor", "textColor"})
-IMAGE_URL_PROPS = frozenset({"imageUrl", "logoUrl"})
-LINK_URL_PROPS = frozenset({"url"})
+ROOT_PROPS = frozenset(
+    {
+        "title",
+        "brandName",
+        "brandTagline",
+        "logoUrl",
+        "backgroundColor",
+        "surfaceColor",
+        "textColor",
+        "primaryColor",
+        "accentColor",
+        "fontFamily",
+        "pageWidth",
+        "buttonRadius",
+        "headerStyle",
+        "announcementText",
+        "announcementHref",
+        "navCtaLabel",
+        "navCtaUrl",
+    }
+)
+COLOR_PROPS = frozenset(
+    {"backgroundColor", "surfaceColor", "textColor", "primaryColor", "accentColor"}
+)
+IMAGE_URL_PROPS = frozenset(
+    {"imageUrl", "logoUrl", "member1ImageUrl", "member2ImageUrl", "member3ImageUrl", "member4ImageUrl"}
+)
+LINK_URL_PROPS = frozenset(
+    {"url", "primaryCtaUrl", "secondaryCtaUrl", "announcementHref", "navCtaUrl"}
+)
 FRAGMENT_LINK_PATTERN = re.compile(r"#[a-zA-Z][a-zA-Z0-9_-]{0,63}\Z")
+RELATIVE_ASSET_PATTERN = re.compile(r"/[a-zA-Z0-9._/-]{1,200}\Z")
 ENUM_PROPS = {
     "alignment": frozenset({"left", "center", "right"}),
+    "layout": frozenset({"split", "centered", "editorial", "banner"}),
+    "surfaceStyle": frozenset({"solid", "gradient", "grid"}),
     "spacing": frozenset({"compact", "comfortable", "spacious"}),
     "width": frozenset({"small", "medium", "large"}),
     "headingSize": frozenset({"small", "medium", "large"}),
     "textSize": frozenset({"small", "medium", "large"}),
     "size": frozenset({"compact", "comfortable", "spacious"}),
-    "fontFamily": frozenset({"sans", "serif", "mono"}),
+    "fontFamily": frozenset({"sans", "serif", "mono", "editorial", "modern", "geometric", "classic"}),
     "pageWidth": frozenset({"narrow", "standard", "wide"}),
+    "buttonRadius": frozenset({"sharp", "rounded", "pill"}),
+    "headerStyle": frozenset({"solid", "glass", "minimal"}),
 }
 COLOR_PATTERN = re.compile(
     r"(?:#[\da-f]{3,8}|[a-z]+|rgba?\([\d.%\s,]+\))\Z",
@@ -193,7 +373,7 @@ def _validate_props(props: dict[str, Any], allowed_props: frozenset[str]) -> Non
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="The page contains invalid component properties.",
             )
-        if key in COLOR_PROPS and not COLOR_PATTERN.fullmatch(value.strip()):
+        if key in COLOR_PROPS and value.strip() and not COLOR_PATTERN.fullmatch(value.strip()):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="Colors must be CSS color names, hex values, or RGB values.",
@@ -201,6 +381,13 @@ def _validate_props(props: dict[str, Any], allowed_props: frozenset[str]) -> Non
         if (key in IMAGE_URL_PROPS or key in LINK_URL_PROPS) and value:
             candidate = value.strip()
             if key in LINK_URL_PROPS and FRAGMENT_LINK_PATTERN.fullmatch(candidate):
+                safe_url = True
+            elif (
+                key in IMAGE_URL_PROPS
+                and RELATIVE_ASSET_PATTERN.fullmatch(candidate)
+                and ".." not in candidate
+                and "//" not in candidate
+            ):
                 safe_url = True
             else:
                 try:
@@ -320,13 +507,21 @@ async def save_site_draft(
     site: Site,
     data: dict[str, Any],
 ) -> Site:
-    site.draft_data = copy.deepcopy(validate_page_data(data))
+    validated = copy.deepcopy(validate_page_data(data))
+    site.draft_data = validated
+    root_props = validated.get("root", {}).get("props", {})
+    if "logoUrl" in root_props:
+        site.logo_url = (root_props.get("logoUrl") or "").strip() or None
     site.updated_at = utc_now()
     return await _commit_site(db, site)
 
 
 async def publish_site(db: AsyncSession, site: Site) -> Site:
-    site.published_data = copy.deepcopy(validate_page_data(site.draft_data))
+    validated = copy.deepcopy(validate_page_data(site.draft_data))
+    site.published_data = validated
+    root_props = validated.get("root", {}).get("props", {})
+    if "logoUrl" in root_props:
+        site.logo_url = (root_props.get("logoUrl") or "").strip() or None
     site.status = "published"
     site.slug_locked = True
     site.published_at = utc_now()

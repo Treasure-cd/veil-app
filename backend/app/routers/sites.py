@@ -19,7 +19,7 @@ from app.services.site_memberships import (
     remove_site_admin,
 )
 from app.services.site_assets import CloudinarySiteAssetStorage, is_cloudinary_logo_configured
-from app.services.site_templates import list_templates
+from app.services.site_templates import get_template_data, list_templates
 from core.session import get_session
 from sqlalchemy import desc
 from sqlmodel import select
@@ -132,6 +132,11 @@ def _public_response(site: Site, collections: list[SiteCollection] | None = None
 @router.get("/site-templates")
 async def get_site_templates():
     return list_templates()
+
+
+@router.get("/site-templates/{template_id}")
+async def read_site_template(template_id: str):
+    return {"id": template_id, "data": get_template_data(template_id)}
 
 
 @router.get("/sites", response_model=list[SiteSummary])

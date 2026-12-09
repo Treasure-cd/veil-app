@@ -12,7 +12,7 @@ export default function Sites() {
   const [slug, setSlug] = useState('')
   const [slugTouched, setSlugTouched] = useState(false)
   const [templates, setTemplates] = useState<SiteTemplate[]>([])
-  const [templateId, setTemplateId] = useState('community')
+  const [templateId, setTemplateId] = useState('faculty')
   const [loading, setLoading] = useState(true)
   const [creating, setCreating] = useState(false)
   const [uploadingLogoFor, setUploadingLogoFor] = useState<string | null>(null)
@@ -95,22 +95,48 @@ export default function Sites() {
           </div>
         </div>
 
-        <div className="mb-5 grid gap-3 md:grid-cols-3">
+        <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {(templates.length ? templates : [
-            { id: 'community', name: 'Community & events', description: 'Warm and welcoming.', tone: 'Warm' },
-            { id: 'storefront', name: 'Storefront', description: 'Bold and practical.', tone: 'Bold' },
-            { id: 'professional', name: 'Professional profile', description: 'Calm and credible.', tone: 'Calm' },
-            { id: 'faculty', name: 'School faculty', description: 'Clear and academic.', tone: 'Academic' },
+            { id: 'faculty', name: 'University & Department', description: 'Prestige academic portal with crest header, schedule, leadership, FAQ, and verified dues directory.', tone: 'Academic & Prestigious', font_label: 'Instrument Serif + Plus Jakarta Sans', palette: ['#0B4F32', '#D4A017', '#F7FAF8', '#0C1F16'] },
+            { id: 'society', name: 'Tech Society & Socials', description: 'Computing chapter, hackathon, and socials hub with event calendar and fast pass checkout.', tone: 'Modern & Energetic', font_label: 'Space Grotesk + Geist', palette: ['#0B132B', '#10B981', '#F59E0B', '#F8FAFC'] },
+            { id: 'community', name: 'Community & Events', description: 'Warm editorial home for clubs, alumni networks, summits, and cultural gatherings.', tone: 'Warm & Editorial', font_label: 'Newsreader + Plus Jakarta Sans', palette: ['#2B1D19', '#C45A3B', '#FDFBF7', '#F5EFE6'] },
+            { id: 'storefront', name: 'Modern Storefront', description: 'Sharp obsidian-and-alabaster product and merch showcase built for direct checkout.', tone: 'Bold & Commercial', font_label: 'Space Grotesk + Geist', palette: ['#111111', '#D97706', '#F7F7F5', '#FFFFFF'] },
+            { id: 'professional', name: 'Studio & Advisory', description: 'Restrained Swiss editorial page for studios, fellowships, and advisory practices.', tone: 'Calm & Credible', font_label: 'Instrument Serif + Plus Jakarta Sans', palette: ['#1B4332', '#A3824C', '#F6F4EF', '#18181B'] },
           ]).map((template) => (
             <button
               key={template.id}
               type="button"
               aria-pressed={templateId === template.id}
               onClick={() => setTemplateId(template.id)}
-              className={`rounded-card border p-4 text-left transition ${templateId === template.id ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-primary/10 hover:border-primary/30'}`}
+              className={`flex flex-col justify-between rounded-card border p-4 text-left transition ${templateId === template.id ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-primary/10 hover:border-primary/30'}`}
             >
-              <span className="text-sm font-semibold text-primary">{template.name}</span>
-              <span className="mt-1 block text-xs leading-relaxed text-foreground/55">{template.description}</span>
+              <div>
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-sm font-semibold text-primary">{template.name}</span>
+                  {template.palette && (
+                    <span className="flex shrink-0 -space-x-1" aria-hidden="true">
+                      {template.palette.map((hex, i) => (
+                        <span
+                          key={i}
+                          className="size-3.5 rounded-full border border-black/15"
+                          style={{ backgroundColor: hex }}
+                        />
+                      ))}
+                    </span>
+                  )}
+                </div>
+                <span className="mt-1 block text-[11px] font-medium uppercase tracking-wider text-foreground/45">
+                  {template.tone}
+                </span>
+                <span className="mt-2 block text-xs leading-relaxed text-foreground/60">
+                  {template.description}
+                </span>
+              </div>
+              {template.font_label && (
+                <span className="mt-3 block border-t border-primary/10 pt-2 text-[10px] font-medium text-foreground/45">
+                  {template.font_label}
+                </span>
+              )}
             </button>
           ))}
         </div>

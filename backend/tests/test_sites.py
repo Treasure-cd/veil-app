@@ -221,11 +221,15 @@ class SiteRoutesTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(public.status_code, 200, public.text)
                 self.assertEqual(public.json()["collections"], [])
 
-        # Reject unsafe fragment or javascript logoUrl
+        # Reject unsafe fragment, path traversal, or javascript logoUrl
         site = self.create_site("anchor-validation-site")
         for bad_data in (
             {
                 "root": {"props": {"logoUrl": "javascript:alert(1)"}},
+                "content": [],
+            },
+            {
+                "root": {"props": {"logoUrl": "/brands/../secret.svg"}},
                 "content": [],
             },
             {
@@ -239,6 +243,26 @@ class SiteRoutesTests(unittest.IsolatedAsyncioTestCase):
                 headers=self.owner_headers,
             )
             self.assertEqual(res.status_code, 422)
+
+        # Verify single-template detail endpoint & UNIUYO CSC showcase payload validate cleanly
+        tpl_detail = self.client.get("/v1/site-templates/faculty")
+        self.assertEqual(tpl_detail.status_code, 200, tpl_detail.text)
+        self.assertIn("data", tpl_detail.json())
+
+        from scripts.seed_uniuyo_csc_showcase import build_uniuyo_csc_page_data
+
+        uniuyo_data = build_uniuyo_csc_page_data()
+        saved_uniuyo = self.client.put(
+            f"/v1/sites/{site['id']}/draft",
+            json={"data": uniuyo_data},
+            headers=self.owner_headers,
+        )
+        self.assertEqual(saved_uniuyo.status_code, 200, saved_uniuyo.text)
+        pub_uniuyo = self.client.post(
+            f"/v1/sites/{site['id']}/publish",
+            headers=self.owner_headers,
+        )
+        self.assertEqual(pub_uniuyo.status_code, 200, pub_uniuyo.text)
 
     async def test_public_site_enriches_published_collections_and_hides_drafts(self) -> None:
         from uuid import UUID
@@ -305,6 +329,67 @@ class SiteRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(collections["dept-reg"]["has_form"])
         self.assertEqual(collections["dept-reg"]["form_field_count"], 1)
         self.assertTrue(collections["dept-reg"]["historical_teller_enabled"])
+
+    async def test_logo_url_in_draft_syncs_site_logo_and_prod_provisioning_is_safe(self) -> None:
+        from scripts.seed_uniuyo_csc_showcase import (
+            provision_uniuyo_csc_site,
+            resolve_owner_user,
+        )
+
+        site = self.create_site("logo-sync-site")
+        updated = self.client.put(
+            f"/v1/sites/{site['id']}/draft",
+            json={
+                "data": {
+                    "root": {"props": {"logoUrl": "/brands/uniuyo-csc-crest.svg"}},
+                    "content": [],
+                }
+            },
+            headers=self.owner_headers,
+        )
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()["logo_url"], "/brands/uniuyo-csc-crest.svg")
+
+        # Update logo URL to a custom HTTPS URL and verify sync
+        updated_https = self.client.put(
+            f"/v1/sites/{site['id']}/draft",
+            json={
+                "data": {
+                    "root": {"props": {"logoUrl": "https://cdn.example.com/new-crest.png"}},
+                    "content": [],
+                }
+            },
+            headers=self.owner_headers,
+        )
+        self.assertEqual(updated_https.status_code, 200, updated_https.text)
+        self.assertEqual(updated_https.json()["logo_url"], "https://cdn.example.com/new-crest.png")
+
+        # Production-safe UNIUYO CSC provisioning assigns real owner, keeps wallet not_configured & collections draft
+        async with self.session_factory() as db:
+            resolved = await resolve_owner_user(db, owner_wallet=self.owner.address)
+            self.assertEqual(resolved.id, self.owner.id)
+            provisioned, cols, added_admins = await provision_uniuyo_csc_site(
+                db,
+                owner=resolved,
+                slug="uniuyo-csc-prod",
+                logo_url="https://cdn.example.com/uniuyo-crest.png",
+                publish_site=True,
+                with_draft_collections=True,
+                demo_wallet=False,
+                admin_identifiers=[self.other.address],
+            )
+            self.assertEqual(provisioned.owner_id, self.owner.id)
+            self.assertEqual(provisioned.status, "published")
+            self.assertEqual(provisioned.fossapay_setup_status, "not_configured")
+            self.assertIsNone(provisioned.fossapay_wallet_id)
+            self.assertEqual(provisioned.logo_url, "https://cdn.example.com/uniuyo-crest.png")
+            self.assertEqual(len(cols), 3)
+            self.assertTrue(all(col.status == "draft" for col in cols))
+            self.assertEqual(len(added_admins), 1)
+
+            # Refuses to hijack slug for a different owner
+            with self.assertRaises(ValueError):
+                await provision_uniuyo_csc_site(db, owner=self.other, slug="uniuyo-csc-prod")
 
 
 if __name__ == "__main__":

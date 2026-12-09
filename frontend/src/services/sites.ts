@@ -23,6 +23,8 @@ export interface SiteTemplate {
   name: string
   description: string
   tone: string
+  font_label?: string
+  palette?: string[]
 }
 
 export interface PublicSite {
@@ -49,6 +51,9 @@ export interface PublicSiteCollection {
 export const listSites = () => api<SiteSummary[]>('/v1/sites')
 
 export const listSiteTemplates = () => api<SiteTemplate[]>('/v1/site-templates')
+
+export const getSiteTemplate = (templateId: string) =>
+  api<{ id: string; data: SitePageData }>(`/v1/site-templates/${encodeURIComponent(templateId)}`)
 
 export const createSite = (name: string, slug: string, templateId = 'community') =>
   api<Site>('/v1/sites', {

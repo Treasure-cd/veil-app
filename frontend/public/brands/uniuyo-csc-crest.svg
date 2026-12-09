@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240" role="img" aria-label="Department of Computer Science, University of Uyo Crest">
+  <defs>
+    <linearGradient id="emeraldGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0E623F"/>
+      <stop offset="100%" stop-color="#062E1D"/>
+    </linearGradient>
+    <linearGradient id="goldGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F5D061"/>
+      <stop offset="50%" stop-color="#D4A017"/>
+      <stop offset="100%" stop-color="#A67A0B"/>
+    </linearGradient>
+    <path id="topArc" d="M 32,120 A 88,88 0 1,1 208,120" fill="none"/>
+    <path id="bottomArc" d="M 206,126 A 86,86 0 0,1 34,126" fill="none"/>
+  </defs>
+
+  <!-- Outer Seal Ring -->
+  <circle cx="120" cy="120" r="114" fill="url(#emeraldGrad)" stroke="url(#goldGrad)" stroke-width="5"/>
+  <circle cx="120" cy="120" r="102" fill="none" stroke="url(#goldGrad)" stroke-width="1.5" stroke-opacity="0.75"/>
+  <circle cx="120" cy="120" r="76" fill="#073421" stroke="url(#goldGrad)" stroke-width="2"/>
+
+  <!-- Circular Motto & Department Text -->
+  <text fill="#F7E39E" font-family="Plus Jakarta Sans, system-ui, sans-serif" font-size="10.2" font-weight="700" letter-spacing="1.7">
+    <textPath href="#topArc" startOffset="50%" text-anchor="middle">COMPUTER SCIENCE · UNIVERSITY OF UYO</textPath>
+  </text>
+  <text fill="#E8C662" font-family="Plus Jakarta Sans, system-ui, sans-serif" font-size="8.6" font-weight="600" letter-spacing="1.5">
+    <textPath href="#bottomArc" startOffset="50%" text-anchor="middle">UNITY · LEARNING · SERVICE</textPath>
+  </text>
+
+  <!-- Gold Stars flanking the seal -->
+  <circle cx="31" cy="122" r="2.8" fill="#F2CA52"/>
+  <circle cx="209" cy="122" r="2.8" fill="#F2CA52"/>
+
+  <!-- Inner Heraldic Shield -->
+  <path d="M 76 74 L 164 74 L 164 122 C 164 152 142 170 120 180 C 98 170 76 152 76 122 Z"
+        fill="#FAFDF9" stroke="url(#goldGrad)" stroke-width="3.5" stroke-linejoin="round"/>
+
+  <!-- Upper Shield Band (UNIUYO Emerald) -->
+  <path d="M 78 76 L 162 76 L 162 110 L 78 110 Z" fill="url(#emeraldGrad)"/>
+  <line x1="78" y1="110" x2="162" y2="110" stroke="url(#goldGrad)" stroke-width="2.5"/>
+
+  <!-- Open Book & Torch of Knowledge in Upper Band -->
+  <path d="M 99 99 C 106 94 114 94 120 98 C 126 94 134 94 141 99 L 141 87 C 134 83 126 84 120 88 C 114 84 106 83 99 87 Z"
+        fill="none" stroke="#F5D061" stroke-width="2.2" stroke-linejoin="round"/>
+  <line x1="120" y1="88" x2="120" y2="100" stroke="#F5D061" stroke-width="2"/>
+  <circle cx="120" cy="82" r="2.4" fill="#F5D061"/>
+
+  <!-- Geometric Computing / Circuit Tree in Lower Shield -->
+  <line x1="120" y1="120" x2="120" y2="164" stroke="#0B4F32" stroke-width="3" stroke-linecap="round"/>
+  <path d="M 120 144 L 100 132 L 100 122" fill="none" stroke="#0B4F32" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 120 144 L 140 132 L 140 122" fill="none" stroke="#0B4F32" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 120 156 L 103 148" fill="none" stroke="#0B4F32" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M 120 156 L 137 148" fill="none" stroke="#0B4F32" stroke-width="2.4" stroke-linecap="round"/>
+
+  <!-- Circuit Nodes (Gold & Emerald) -->
+  <circle cx="120" cy="120" r="4.5" fill="#D4A017" stroke="#0B4F32" stroke-width="1.6"/>
+  <circle cx="100" cy="122" r="3.8" fill="#0B4F32"/>
+  <circle cx="140" cy="122" r="3.8" fill="#0B4F32"/>
+  <circle cx="103" cy="148" r="3.4" fill="#D4A017"/>
+  <circle cx="137" cy="148" r="3.4" fill="#D4A017"/>
+  <circle cx="120" cy="164" r="4" fill="#0B4F32"/>
+</svg>

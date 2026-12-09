@@ -71,6 +71,42 @@ async def _cmd_list_admins() -> int:
     return 0
 
 
+async def _cmd_provision_uniuyo_csc(args: argparse.Namespace) -> int:
+    from scripts.seed_uniuyo_csc_showcase import provision_uniuyo_csc_site, resolve_owner_user
+
+    async with AsyncSessionLocal() as db:
+        try:
+            owner = await resolve_owner_user(
+                db,
+                owner_id=args.owner_id,
+                owner_email=args.owner_email,
+                owner_wallet=args.owner_wallet,
+                create_if_missing=args.create_owner_if_missing,
+            )
+            admins = [a.strip() for a in (args.admins or "").split(",") if a.strip()]
+            site, collections, added_admins = await provision_uniuyo_csc_site(
+                db,
+                owner=owner,
+                slug=args.slug,
+                name=args.name,
+                logo_url=args.logo_url,
+                publish_site=args.publish,
+                with_draft_collections=not args.no_collections,
+                demo_wallet=False,
+                overwrite_content=args.overwrite_content,
+                admin_identifiers=admins,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+    print(
+        f"Provisioned site '{site.name}' (id={site.id}, slug=/{site.slug}, status={site.status}, "
+        f"owner={owner.email or owner.address}, collections={len(collections)}, "
+        f"wallet={site.fossapay_setup_status}, added_admins={len(added_admins)})"
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m app.cli", description="Veil Admin CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -98,6 +134,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     sub.add_parser("list-admins", help="List all admin_users")
+
+    uniuyo_p = sub.add_parser(
+        "provision-uniuyo-csc",
+        help="Provision the Department of Computer Science, University of Uyo site for a real owner (production-safe)",
+    )
+    uniuyo_p.add_argument("--owner-email", default=None, help="Existing Veil user email")
+    uniuyo_p.add_argument("--owner-wallet", default=None, help="Existing Veil Solana wallet address")
+    uniuyo_p.add_argument("--owner-id", default=None, help="Existing Veil user UUID")
+    uniuyo_p.add_argument(
+        "--create-owner-if-missing",
+        action="store_true",
+        help="Create user record when --owner-wallet is not yet in DB",
+    )
+    uniuyo_p.add_argument("--slug", default="uniuyo-csc")
+    uniuyo_p.add_argument("--name", default="Department of Computer Science, University of Uyo")
+    uniuyo_p.add_argument("--logo-url", default="/brands/uniuyo-csc-crest.svg")
+    uniuyo_p.add_argument("--publish", action="store_true", help="Publish the site immediately")
+    uniuyo_p.add_argument("--no-collections", action="store_true", help="Skip starter draft collections")
+    uniuyo_p.add_argument("--overwrite-content", action="store_true", help="Overwrite page content if site exists")
+    uniuyo_p.add_argument("--admins", default=None, help="Comma-separated emails/wallets to invite as Site Admins")
     return parser
 
 
@@ -112,6 +168,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.command == "list-admins":
         return asyncio.run(_cmd_list_admins())
+    if args.command == "provision-uniuyo-csc":
+        return asyncio.run(_cmd_provision_uniuyo_csc(args))
     return 1
 
 
