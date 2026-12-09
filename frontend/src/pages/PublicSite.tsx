@@ -1,31 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { ArrowClockwise, Receipt } from '@phosphor-icons/react'
+import { PoweredByVeilFooter } from '../components/sites/PoweredByVeilFooter'
 import { SiteRenderer } from '../components/sites/studio/SiteRenderer'
 import { ApiError } from '../services/api'
 import { getPublicSite, type PublicSite } from '../services/sites'
-
-function VeilFooter() {
-  return (
-    <footer className="border-t border-black/10 bg-white px-4 py-6 text-center" aria-label="Veil attribution">
-      <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-neutral-500">
-        <a
-          href="https://veil.xyz"
-          className="font-medium text-neutral-600 transition-colors hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
-        >
-          Powered by Veil
-        </a>
-        <span aria-hidden="true" className="text-neutral-300">·</span>
-        <Link
-          to="/my-collections"
-          className="font-medium text-neutral-600 transition-colors hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
-        >
-          Track payments &amp; receipts
-        </Link>
-      </div>
-    </footer>
-  )
-}
 
 export default function PublicSitePage() {
   const { slug = '' } = useParams()
@@ -90,7 +69,7 @@ export default function PublicSitePage() {
           </div>
           <span className="sr-only">Loading public site…</span>
         </main>
-        <VeilFooter />
+        <PoweredByVeilFooter />
       </div>
     )
   }
@@ -119,7 +98,7 @@ export default function PublicSitePage() {
             </div>
           </div>
         </main>
-        <VeilFooter />
+        <PoweredByVeilFooter />
       </div>
     )
   }
@@ -149,7 +128,7 @@ export default function PublicSitePage() {
             </div>
           </div>
         </main>
-        <VeilFooter />
+        <PoweredByVeilFooter />
       </div>
     )
   }
@@ -165,7 +144,7 @@ export default function PublicSitePage() {
           publishedAt={site.published_at}
         />
       </div>
-      <VeilFooter />
+      <PoweredByVeilFooter surfaceBg={site.data?.root?.props?.surfaceColor} />
     </div>
   )
 }
