@@ -14,6 +14,7 @@ from sqlmodel import select
 
 from app.models.admin import (
     AdminAuditLog,
+    AdminBroadcast,
     AdminRole,
     AdminSession,
     AdminUser,
@@ -39,8 +40,15 @@ from app.models.payment import (
 )
 from app.models.payroll import PayrollGroup
 from app.models.site import Site
-from app.models.site_collection import SiteCollection, SiteCollectionSubmission
+from app.models.site_collection import SiteCollection, SiteCollectionSubmission, SiteSubscription
 from app.models.user import User
+from app.services.email_client import (
+    EmailDeliveryError,
+    EmailNotConfiguredError,
+    is_email_configured,
+    send_email,
+)
+from app.services.notifications import effective_notification_channel
 from app.services.settlement_accounting import (
     compute_admin_master_wallet_audit,
     settle_pending_fiat_intents_for_user,
@@ -2715,4 +2723,301 @@ async def list_admin_audit_logs(
             }
             for r in rows
         ],
+    }
+
+
+class AdminBroadcastRequest(BaseModel):
+    audience_type: Literal["all", "selected", "single", "site_subscribers"]
+    channel_mode: Literal["user_preference", "whatsapp", "email", "both"] = "user_preference"
+    subject: Optional[str] = Field(default=None, max_length=160)
+    body: str = Field(min_length=1, max_length=3000)
+    user_ids: list[str] = Field(default_factory=list, max_length=500)
+    site_id: Optional[str] = None
+
+    @field_validator("body")
+    @classmethod
+    def _clean_body(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("Message body cannot be blank.")
+        return trimmed
+
+
+class AdminBroadcastPreviewRequest(BaseModel):
+    audience_type: Literal["all", "selected", "single", "site_subscribers"]
+    channel_mode: Literal["user_preference", "whatsapp", "email", "both"] = "user_preference"
+    user_ids: list[str] = Field(default_factory=list, max_length=500)
+    site_id: Optional[str] = None
+
+
+async def _resolve_broadcast_targets(
+    db: AsyncSession,
+    *,
+    audience_type: str,
+    channel_mode: str,
+    user_ids: list[str],
+    site_id: str | None,
+) -> dict[str, Any]:
+    """Resolve deduplicated WhatsApp phone and email targets for an admin broadcast."""
+    resolved_site: Site | None = None
+    recipient_records: list[dict[str, Any]] = []
+    parsed_user_ids: list[UUID] = []
+
+    if audience_type == "site_subscribers":
+        if not site_id:
+            raise HTTPException(status_code=422, detail="site_id is required for site_subscribers audience")
+        site_uuid = parse_uuid(site_id)
+        resolved_site = await db.get(Site, site_uuid)
+        if resolved_site is None:
+            raise HTTPException(status_code=404, detail="site_not_found")
+        subs = (
+            await db.execute(
+                select(SiteSubscription).where(
+                    SiteSubscription.site_id == resolved_site.id,
+                    SiteSubscription.is_active == True,  # noqa: E712
+                )
+            )
+        ).scalars().all()
+        sub_user_ids = [s.user_id for s in subs if s.user_id is not None]
+        users_by_id: dict[UUID, User] = {}
+        phones_by_user: dict[UUID, str] = {}
+        if sub_user_ids:
+            users = (await db.execute(select(User).where(User.id.in_(sub_user_ids)))).scalars().all()
+            users_by_id = {u.id: u for u in users}
+            links = (
+                await db.execute(select(WhatsAppLink).where(WhatsAppLink.merchant_id.in_(sub_user_ids)))
+            ).scalars().all()
+            phones_by_user = {lnk.merchant_id: lnk.phone_e164 for lnk in links}
+        for sub in subs:
+            user = users_by_id.get(sub.user_id) if sub.user_id else None
+            pref = effective_notification_channel(user) if user else (sub.channel or "whatsapp")
+            phone = sub.phone_e164 or (phones_by_user.get(user.id) if user else None)
+            email = (sub.email or (user.email if user else None) or "").strip().lower() or None
+            recipient_records.append({"pref": pref, "phone": phone, "email": email})
+    else:
+        if audience_type == "all":
+            users = (
+                await db.execute(select(User).where(User.is_suspended == False))  # noqa: E712
+            ).scalars().all()
+        elif audience_type == "single":
+            if len(user_ids) != 1:
+                raise HTTPException(status_code=422, detail="Provide exactly one user_id for single audience")
+            uid = parse_uuid(user_ids[0])
+            user = await db.get(User, uid)
+            if user is None:
+                raise HTTPException(status_code=404, detail="user_not_found")
+            users = [user]
+            parsed_user_ids = [uid]
+        else:  # selected
+            if not user_ids:
+                raise HTTPException(status_code=422, detail="Select at least one user for selected audience")
+            parsed_user_ids = list(dict.fromkeys(parse_uuid(uid) for uid in user_ids))
+            users = (
+                await db.execute(select(User).where(User.id.in_(parsed_user_ids)))
+            ).scalars().all()
+
+        uids = [u.id for u in users]
+        phones_by_user = {}
+        if uids:
+            links = (
+                await db.execute(select(WhatsAppLink).where(WhatsAppLink.merchant_id.in_(uids)))
+            ).scalars().all()
+            phones_by_user = {lnk.merchant_id: lnk.phone_e164 for lnk in links}
+
+        for u in users:
+            recipient_records.append(
+                {
+                    "pref": effective_notification_channel(u),
+                    "phone": phones_by_user.get(u.id),
+                    "email": (u.email or "").strip().lower() or None,
+                }
+            )
+
+    wa_targets: list[str] = []
+    wa_seen: set[str] = set()
+    email_targets: list[str] = []
+    email_seen: set[str] = set()
+    unreachable = 0
+
+    for rec in recipient_records:
+        effective_mode = rec["pref"] if channel_mode == "user_preference" else channel_mode
+        wants_wa = effective_mode in {"whatsapp", "both"}
+        wants_email = effective_mode in {"email", "both"}
+        reachable = False
+        if wants_wa and rec["phone"]:
+            reachable = True
+            if rec["phone"] not in wa_seen:
+                wa_seen.add(rec["phone"])
+                wa_targets.append(rec["phone"])
+        if wants_email and rec["email"]:
+            reachable = True
+            if rec["email"] not in email_seen:
+                email_seen.add(rec["email"])
+                email_targets.append(rec["email"])
+        if not reachable:
+            unreachable += 1
+
+    return {
+        "site": resolved_site,
+        "parsed_user_ids": [str(u) for u in parsed_user_ids],
+        "total_recipients": len(recipient_records),
+        "wa_targets": wa_targets,
+        "email_targets": email_targets,
+        "unreachable": unreachable,
+    }
+
+
+def _serialize_broadcast(row: AdminBroadcast) -> dict[str, Any]:
+    return {
+        "id": str(row.id),
+        "adminUserId": str(row.admin_user_id),
+        "adminEmail": row.admin_email,
+        "audienceType": row.audience_type,
+        "channelMode": row.channel_mode,
+        "subject": row.subject,
+        "body": row.body,
+        "targetSiteId": str(row.target_site_id) if row.target_site_id else None,
+        "targetUserIds": json.loads(row.target_user_ids_json) if row.target_user_ids_json else [],
+        "totalRecipients": row.total_recipients,
+        "whatsappSent": row.whatsapp_sent,
+        "emailSent": row.email_sent,
+        "failedCount": row.failed_count,
+        "status": row.status,
+        "createdAt": _utc_iso(row.created_at),
+    }
+
+
+@router.post("/broadcasts/preview")
+async def preview_admin_broadcast(
+    payload: AdminBroadcastPreviewRequest,
+    _admin: AdminUser = Depends(_OPS_OR_ABOVE),
+    db: AsyncSession = Depends(get_session),
+):
+    resolved = await _resolve_broadcast_targets(
+        db,
+        audience_type=payload.audience_type,
+        channel_mode=payload.channel_mode,
+        user_ids=payload.user_ids,
+        site_id=payload.site_id,
+    )
+    return {
+        "audienceType": payload.audience_type,
+        "channelMode": payload.channel_mode,
+        "totalRecipients": resolved["total_recipients"],
+        "whatsappTargets": len(resolved["wa_targets"]),
+        "emailTargets": len(resolved["email_targets"]),
+        "unreachableCount": resolved["unreachable"],
+        "whatsappConfigured": bool(settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID),
+        "emailConfigured": is_email_configured(),
+        "siteName": resolved["site"].name if resolved["site"] else None,
+    }
+
+
+@router.post("/broadcasts")
+async def send_admin_broadcast(
+    payload: AdminBroadcastRequest,
+    http_req: Request,
+    admin: AdminUser = Depends(_OPS_OR_ABOVE),
+    db: AsyncSession = Depends(get_session),
+):
+    resolved = await _resolve_broadcast_targets(
+        db,
+        audience_type=payload.audience_type,
+        channel_mode=payload.channel_mode,
+        user_ids=payload.user_ids,
+        site_id=payload.site_id,
+    )
+    wa_targets: list[str] = resolved["wa_targets"]
+    email_targets: list[str] = resolved["email_targets"]
+    resolved_site: Site | None = resolved["site"]
+
+    subject = (payload.subject or "").strip() or (
+        f"Update from {resolved_site.name}" if resolved_site else "Announcement from Veil"
+    )
+    wa_body = f"*{subject}*\n\n{payload.body}" if payload.subject and payload.subject.strip() else payload.body
+
+    wa_sent = 0
+    email_sent = 0
+    failed = 0
+
+    for phone in wa_targets:
+        try:
+            await send_whatsapp(phone, wa_body)
+            wa_sent += 1
+        except Exception:
+            failed += 1
+
+    for addr in email_targets:
+        try:
+            await send_email(addr, subject=subject, text_body=payload.body)
+            email_sent += 1
+        except (EmailNotConfiguredError, EmailDeliveryError, Exception):
+            failed += 1
+
+    total_attempted = len(wa_targets) + len(email_targets)
+    if total_attempted == 0:
+        status_val = "no_reachable_recipients"
+    elif failed == 0:
+        status_val = "sent"
+    elif wa_sent + email_sent > 0:
+        status_val = "partial"
+    else:
+        status_val = "failed"
+
+    broadcast = AdminBroadcast(
+        admin_user_id=admin.id,
+        admin_email=admin.email,
+        audience_type=payload.audience_type,
+        channel_mode=payload.channel_mode,
+        subject=subject,
+        body=payload.body,
+        target_user_ids_json=json.dumps(resolved["parsed_user_ids"]) if resolved["parsed_user_ids"] else None,
+        target_site_id=resolved_site.id if resolved_site else None,
+        total_recipients=resolved["total_recipients"],
+        whatsapp_sent=wa_sent,
+        email_sent=email_sent,
+        failed_count=failed,
+        status=status_val,
+    )
+    db.add(broadcast)
+    await db.flush()
+    await record_admin_audit(
+        db,
+        action="admin_broadcast_sent",
+        resource_type="admin_broadcast",
+        resource_id=str(broadcast.id),
+        admin=admin,
+        ip_address=_client_ip(http_req),
+        after={
+            "audienceType": payload.audience_type,
+            "channelMode": payload.channel_mode,
+            "totalRecipients": resolved["total_recipients"],
+            "whatsappSent": wa_sent,
+            "emailSent": email_sent,
+            "failedCount": failed,
+            "status": status_val,
+        },
+        status="ok" if failed == 0 else "warn",
+    )
+    await db.commit()
+    await db.refresh(broadcast)
+    return _serialize_broadcast(broadcast)
+
+
+@router.get("/broadcasts")
+async def list_admin_broadcasts(
+    limit: int = Query(default=50, ge=1, le=200),
+    _admin: AdminUser = Depends(_SUPPORT_OR_ABOVE),
+    db: AsyncSession = Depends(get_session),
+):
+    rows = (
+        await db.execute(
+            select(AdminBroadcast)
+            .order_by(AdminBroadcast.created_at.desc())
+            .limit(limit)
+        )
+    ).scalars().all()
+    return {
+        "total": len(rows),
+        "items": [_serialize_broadcast(row) for row in rows],
     }

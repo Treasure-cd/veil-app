@@ -15,6 +15,7 @@ import {
 } from '@phosphor-icons/react'
 import { useAdminAuth } from '../auth/AdminAuthProvider'
 import Logo from '../components/Logo'
+import { BroadcastsView } from '../components/BroadcastsView'
 import { PajOpsView } from '../components/PajOpsView'
 import {
   MerchantsView,
@@ -59,6 +60,7 @@ type AdminTab =
   | 'sites'
   | 'payroll'
   | 'webhooks'
+  | 'broadcasts'
   | 'team'
 
 const STATUS_FILTERS = [
@@ -327,6 +329,7 @@ export function AdminPortal() {
                 { key: 'sites', label: 'Sites' },
                 { key: 'payroll', label: 'Payroll & Fiat' },
                 { key: 'webhooks', label: 'Webhooks & WA' },
+                { key: 'broadcasts', label: 'Broadcasts' },
                 { key: 'team', label: 'Team & Audit' },
               ] as const
             ).map((item) => (
@@ -873,6 +876,7 @@ export function AdminPortal() {
         {tab === 'sites' && admin && <SitesView adminRole={admin.role} />}
         {tab === 'payroll' && admin && <PayrollAndFiatView adminRole={admin.role} />}
         {tab === 'webhooks' && admin && <WebhooksAndWhatsAppView adminRole={admin.role} />}
+        {tab === 'broadcasts' && admin && <BroadcastsView adminRole={admin.role} />}
         {tab === 'team' && <TeamAndAuditView />}
       </main>
 

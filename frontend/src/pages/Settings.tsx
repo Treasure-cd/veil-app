@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
-import { CheckCircle, Clock, Copy, WhatsappLogo, X } from '@phosphor-icons/react'
+import { Bell, CheckCircle, Clock, Copy, EnvelopeSimple, WhatsappLogo, X } from '@phosphor-icons/react'
 import { api } from '../services/api'
 import { useAuth } from '../auth/useAuth'
 import { Button } from '../components/ui/Button'
@@ -36,6 +36,15 @@ interface CompleteSetupResponse {
 interface SettlementSettings {
   default_target: 'crypto' | 'fiat'
   is_explicit: boolean
+}
+
+interface NotificationSettings {
+  notification_channel: 'whatsapp' | 'email' | 'both'
+  has_whatsapp_linked: boolean
+  whatsapp_phone_masked: string | null
+  has_email: boolean
+  email: string | null
+  email_delivery_configured: boolean
 }
 
 function formatCountdown(seconds: number) {
@@ -78,6 +87,11 @@ function Settings() {
   const [profileSaving, setProfileSaving] = useState(false)
   const [profileFeedback, setProfileFeedback] = useState<string | null>(null)
   const [profileError, setProfileError] = useState<string | null>(null)
+  const [notificationSettings, setNotificationSettings] = useState<NotificationSettings | null>(null)
+  const [notificationLoading, setNotificationLoading] = useState(true)
+  const [notificationSaving, setNotificationSaving] = useState(false)
+  const [notificationFeedback, setNotificationFeedback] = useState<string | null>(null)
+  const [notificationError, setNotificationError] = useState<string | null>(null)
 
   const clearSetupParam = useCallback(() => {
     setSearchParams((prev) => {
@@ -111,6 +125,24 @@ function Settings() {
       .then((res) => setProfileEmail(res.email ?? ''))
       .catch(() => {})
   }, [])
+
+  const loadNotificationSettings = useCallback(async () => {
+    try {
+      const res = await api<NotificationSettings>('/v1/settings/notifications')
+      setNotificationSettings(res)
+      setNotificationError(null)
+    } catch (error) {
+      setNotificationError(
+        error instanceof Error ? error.message : 'Could not load notification preferences.',
+      )
+    } finally {
+      setNotificationLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadNotificationSettings()
+  }, [loadNotificationSettings])
 
   useEffect(() => {
     api<SettlementSettings>('/v1/settings/settlement')
@@ -253,10 +285,37 @@ function Settings() {
       })
       setProfileEmail(res.email ?? '')
       setProfileFeedback(res.email ? 'Contact email saved.' : 'Contact email cleared.')
+      void loadNotificationSettings()
     } catch (error) {
       setProfileError(error instanceof Error ? error.message : 'Could not save contact email.')
     } finally {
       setProfileSaving(false)
+    }
+  }
+
+  async function saveNotificationChannel(channel: 'whatsapp' | 'email' | 'both') {
+    setNotificationSaving(true)
+    setNotificationError(null)
+    setNotificationFeedback(null)
+    try {
+      const next = await api<NotificationSettings>('/v1/settings/notifications', {
+        method: 'PATCH',
+        body: JSON.stringify({ notification_channel: channel }),
+      })
+      setNotificationSettings(next)
+      setNotificationFeedback(
+        channel === 'whatsapp'
+          ? 'Notifications set to WhatsApp.'
+          : channel === 'email'
+            ? 'Notifications set to Email.'
+            : 'Notifications set to WhatsApp + Email.',
+      )
+    } catch (error) {
+      setNotificationError(
+        error instanceof Error ? error.message : 'Could not save notification preferences.',
+      )
+    } finally {
+      setNotificationSaving(false)
     }
   }
 
@@ -429,6 +488,95 @@ function Settings() {
         )}
         {profileFeedback && (
           <p role="status" className="mt-3 text-sm text-emerald-700 dark:text-emerald-400">{profileFeedback}</p>
+        )}
+      </section>
+
+      <section aria-labelledby="notification-settings-title" className="rounded-panel border border-primary/10 bg-surface p-5 sm:p-6">
+        <div className="flex items-start gap-3">
+          <span className="flex size-10 shrink-0 items-center justify-center rounded-card bg-primary/10 text-primary">
+            <Bell size={20} weight="duotone" aria-hidden="true" />
+          </span>
+          <div>
+            <h2 id="notification-settings-title" className="font-semibold text-primary">Notifications</h2>
+            <p className="mt-1 max-w-2xl text-sm text-foreground/60">
+              Choose how you receive payment alerts, receipts, new collection notifications from subscribed sites, and platform updates. WhatsApp is selected by default.
+            </p>
+          </div>
+        </div>
+        <div className="mt-4 grid gap-3 sm:grid-cols-3">
+          {([
+            {
+              value: 'whatsapp' as const,
+              title: 'WhatsApp (Default)',
+              description: notificationSettings?.has_whatsapp_linked
+                ? `Instant alerts to ${notificationSettings.whatsapp_phone_masked ?? 'your linked WhatsApp'}.`
+                : 'Link WhatsApp above to receive instant in-chat alerts.',
+              icon: <WhatsappLogo size={16} weight="fill" aria-hidden="true" />,
+            },
+            {
+              value: 'email' as const,
+              title: 'Email',
+              description: notificationSettings?.has_email
+                ? `Send alerts to ${notificationSettings.email}.`
+                : 'Save an account email above to receive email alerts.',
+              icon: <EnvelopeSimple size={16} weight="duotone" aria-hidden="true" />,
+            },
+            {
+              value: 'both' as const,
+              title: 'WhatsApp & Email',
+              description: 'Receive alerts on both WhatsApp and your saved email.',
+              icon: <Bell size={16} weight="duotone" aria-hidden="true" />,
+            },
+          ]).map((option) => {
+            const active = (notificationSettings?.notification_channel ?? 'whatsapp') === option.value
+            return (
+              <label
+                key={option.value}
+                className={`cursor-pointer rounded-card border p-4 transition-colors ${
+                  active
+                    ? 'border-primary-action bg-primary/5'
+                    : 'border-primary/10 hover:border-primary/30'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="notification-channel"
+                  value={option.value}
+                  checked={active}
+                  disabled={notificationLoading || notificationSaving}
+                  onChange={() => void saveNotificationChannel(option.value)}
+                  className="sr-only"
+                />
+                <div className="flex items-center gap-2 text-sm font-semibold text-primary">
+                  {option.icon}
+                  <span>{option.title}</span>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-foreground/60">{option.description}</p>
+              </label>
+            )
+          })}
+        </div>
+        {notificationSettings &&
+          (notificationSettings.notification_channel === 'email' ||
+            notificationSettings.notification_channel === 'both') &&
+          !notificationSettings.has_email && (
+            <p className="mt-3 rounded-card border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-950/35 dark:text-amber-300">
+              Add and save an account email above so email notifications can be delivered.
+            </p>
+          )}
+        {notificationSettings &&
+          (notificationSettings.notification_channel === 'whatsapp' ||
+            notificationSettings.notification_channel === 'both') &&
+          !notificationSettings.has_whatsapp_linked && (
+            <p className="mt-3 rounded-card border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-950/35 dark:text-amber-300">
+              Connect your WhatsApp number above (or message Veil on WhatsApp) to receive WhatsApp notifications.
+            </p>
+          )}
+        {notificationError && (
+          <p role="alert" className="mt-3 text-sm text-red-700 dark:text-red-300">{notificationError}</p>
+        )}
+        {notificationFeedback && (
+          <p role="status" className="mt-3 text-sm text-emerald-700 dark:text-emerald-400">{notificationFeedback}</p>
         )}
       </section>
 

@@ -128,6 +128,8 @@ class Settings(BaseSettings):
     TELLER_RETENTION_DAYS: int = Field(default=1, ge=1)
     TELLER_OCR_ENABLED: bool = Field(default=True)
     TELLER_TESSERACT_CMD: str | None = Field(default=None)
+    RESEND_API_KEY: str | None = Field(default=None)
+    EMAIL_FROM: str = Field(default="Veil <noreply@yourveil.xyz>")
 
     @field_validator("WHATSAPP_PAYMENT_METHODS", mode="before")
     @classmethod

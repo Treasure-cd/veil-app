@@ -188,6 +188,7 @@ async def _ensure_postgres_schema() -> None:
             "ALTER TABLE site_collection_submissions ADD COLUMN IF NOT EXISTS fee_bearer VARCHAR(16)",
             "ALTER TABLE whatsapp_sessions ADD COLUMN IF NOT EXISTS context_json TEXT",
             "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS payout_mode VARCHAR(16) NOT NULL DEFAULT 'immediate'",
+            "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS notification_channel VARCHAR(16) NOT NULL DEFAULT 'whatsapp'",
             'ALTER TABLE "user" ADD COLUMN IF NOT EXISTS payout_schedule VARCHAR(16)',
             'ALTER TABLE "user" ADD COLUMN IF NOT EXISTS payout_min_ngn INTEGER NOT NULL DEFAULT 0',
             'ALTER TABLE "user" ADD COLUMN IF NOT EXISTS last_scheduled_payout_at TIMESTAMP WITHOUT TIME ZONE',
@@ -233,6 +234,43 @@ async def _ensure_postgres_schema() -> None:
                     f"ON payment_trace_events ({idx_col})"
                 )
             )
+        await conn.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS site_subscriptions ("
+                "id UUID PRIMARY KEY, "
+                "site_id UUID NOT NULL REFERENCES sites(id), "
+                'user_id UUID REFERENCES "user"(id), '
+                "phone_e164 VARCHAR(32), "
+                "email VARCHAR(255), "
+                "channel VARCHAR(16) NOT NULL DEFAULT 'whatsapp', "
+                "is_active BOOLEAN NOT NULL DEFAULT TRUE, "
+                "created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL, "
+                "updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL, "
+                "CONSTRAINT uq_site_subscriptions_site_user UNIQUE (site_id, user_id), "
+                "CONSTRAINT uq_site_subscriptions_site_phone UNIQUE (site_id, phone_e164), "
+                "CONSTRAINT uq_site_subscriptions_site_email UNIQUE (site_id, email))"
+            )
+        )
+        await conn.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS admin_broadcasts ("
+                "id UUID PRIMARY KEY, "
+                "admin_user_id UUID NOT NULL REFERENCES admin_users(id), "
+                "admin_email VARCHAR(255), "
+                "audience_type VARCHAR(32) NOT NULL, "
+                "channel_mode VARCHAR(24) NOT NULL DEFAULT 'user_preference', "
+                "subject VARCHAR(160), "
+                "body TEXT NOT NULL, "
+                "target_user_ids_json TEXT, "
+                "target_site_id UUID REFERENCES sites(id), "
+                "total_recipients INTEGER NOT NULL DEFAULT 0, "
+                "whatsapp_sent INTEGER NOT NULL DEFAULT 0, "
+                "email_sent INTEGER NOT NULL DEFAULT 0, "
+                "failed_count INTEGER NOT NULL DEFAULT 0, "
+                "status VARCHAR(24) NOT NULL DEFAULT 'sent', "
+                "created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL)"
+            )
+        )
 
 
 @asynccontextmanager

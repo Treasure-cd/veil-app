@@ -550,10 +550,19 @@ async def publish_collection(
     site, collection = await _owned_collection(
         db, current_user, site_id, collection_id
     )
+    was_published = collection.status == "published"
     collection = await collection_service.set_collection_published(
         db, site, collection, True
     )
-    return _collection_response(collection)
+    resp = _collection_response(collection)
+    if not was_published:
+        from app.services.notifications import notify_site_subscribers_new_collection
+
+        notif_stats = await notify_site_subscribers_new_collection(
+            db, site=site, collection=collection
+        )
+        resp["subscriber_notification"] = notif_stats
+    return resp
 
 
 @router.post("/sites/{site_id}/collections/{collection_id}/unpublish")
