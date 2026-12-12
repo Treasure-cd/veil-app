@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useContext, useEffect, useState } from 'react'
 import { Bell, BellSlash, CheckCircle, WhatsappLogo } from '@phosphor-icons/react'
-import { useAuth } from '../../auth/useAuth'
+import { AuthContext } from '../../auth/useAuth'
 import {
   getSiteSubscriptionStatus,
   subscribeToSite,
@@ -13,7 +13,8 @@ interface SiteSubscribeBarProps {
 }
 
 export function SiteSubscribeBar({ siteSlug, siteName }: SiteSubscribeBarProps) {
-  const { status: authStatus } = useAuth()
+  const auth = useContext(AuthContext)
+  const authStatus = auth?.status ?? 'guest'
   const isSignedIn = authStatus === 'authenticated'
 
   const [subscribed, setSubscribed] = useState(false)
