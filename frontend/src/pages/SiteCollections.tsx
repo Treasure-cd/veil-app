@@ -1,7 +1,21 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router'
-import { ArrowSquareOut, ChatCircle, Check, Clipboard, DownloadSimple, Plus, Trash } from '@phosphor-icons/react'
+import {
+  ArrowSquareOut,
+  ChatCircle,
+  Check,
+  Clipboard,
+  DownloadSimple,
+  GlobeHemisphereWest,
+  LinkSimple,
+  Lock,
+  Plus,
+  ShareNetwork,
+  Tag,
+  Trash,
+} from '@phosphor-icons/react'
 import { Button } from '../components/ui/Button'
+import { CollectionShareModal } from '../components/sites/CollectionShareModal'
 import { ReceiptTemplatesPanel } from '../components/sites/ReceiptTemplatesPanel'
 import { SiteMembersPanel } from '../components/sites/SiteMembersPanel'
 import { TellerReviewPanel } from '../components/sites/TellerReviewPanel'
@@ -9,17 +23,23 @@ import { buildWhatsAppCollectionShareUrl } from '../lib/publicCollectionUx'
 import { slugifySiteName } from '../lib/siteSlug'
 import { getSite, type Site } from '../services/sites'
 import {
+  createSiteCategory,
   createSiteCollection,
+  deleteSiteCategory,
   listCollectionSubmissions,
+  listSiteCategories,
   listSiteCollections,
   publishSiteCollection,
   getSiteFossaPayWallet,
   setupSiteFossaPayWallet,
   unpublishSiteCollection,
   updateSiteCollection,
+  type CollectionAccessMode,
   type CollectionFieldType,
   type CollectionFormField,
   type CollectionSubmission,
+  type CollectionVisibility,
+  type SiteCategoryItem,
   type SiteCollection,
   type SiteFossaPayProfile,
   type SiteFossaPayWallet,
@@ -89,16 +109,25 @@ export default function SiteCollections() {
   const [site, setSite] = useState<Site | null>(null)
   const [wallet, setWallet] = useState<SiteFossaPayWallet | null>(null)
   const [walletProfile, setWalletProfile] = useState<SiteFossaPayProfile>(emptyFossaPayProfile)
+  const [categories, setCategories] = useState<SiteCategoryItem[]>([])
+  const [newCategoryName, setNewCategoryName] = useState('')
+  const [newCategoryDesc, setNewCategoryDesc] = useState('')
+  const [savingCategory, setSavingCategory] = useState(false)
+  const [deletingCategoryId, setDeletingCategoryId] = useState<string | null>(null)
   const [collections, setCollections] = useState<SiteCollection[]>([])
   const [name, setName] = useState('')
   const [slug, setSlug] = useState('')
   const [slugTouched, setSlugTouched] = useState(false)
   const [description, setDescription] = useState('')
   const [amount, setAmount] = useState('')
+  const [categoryId, setCategoryId] = useState<string>('')
+  const [visibility, setVisibility] = useState<CollectionVisibility>('public')
+  const [accessMode, setAccessMode] = useState<CollectionAccessMode>('restricted')
   const [fields, setFields] = useState<FormFieldDraft[]>(initialFields)
   const [includeForm, setIncludeForm] = useState(true)
   const [feeBearer, setFeeBearer] = useState<'customer' | 'merchant'>('customer')
   const [historicalTellerEnabled, setHistoricalTellerEnabled] = useState(false)
+  const [shareCollectionId, setShareCollectionId] = useState<string | null>(null)
   const [submissions, setSubmissions] = useState<Record<string, CollectionSubmission[]>>({})
   const [expandedCollection, setExpandedCollection] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -118,14 +147,16 @@ export default function SiteCollections() {
     if (!siteId) return
     setLoading(true)
     try {
-      const [siteDetails, siteCollections, siteWallet] = await Promise.all([
+      const [siteDetails, siteCollections, siteWallet, siteCategories] = await Promise.all([
         getSite(siteId),
         listSiteCollections(siteId),
         getSiteFossaPayWallet(siteId),
+        listSiteCategories(siteId),
       ])
       setSite(siteDetails)
       setCollections(siteCollections)
       setWallet(siteWallet)
+      setCategories(siteCategories)
       setError(null)
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Could not load collections.')
@@ -133,6 +164,56 @@ export default function SiteCollections() {
       setLoading(false)
     }
   }, [siteId])
+
+  async function handleCreateCategory(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!siteId || !newCategoryName.trim()) return
+    setSavingCategory(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const created = await createSiteCategory(siteId, {
+        name: newCategoryName.trim(),
+        description: newCategoryDesc.trim() || undefined,
+        sort_order: categories.length,
+      })
+      setCategories((current) => [...current, created])
+      setNewCategoryName('')
+      setNewCategoryDesc('')
+      setNotice(`Category “${created.name}” created. You can now assign collections to it.`)
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Could not create category.')
+    } finally {
+      setSavingCategory(false)
+    }
+  }
+
+  async function handleDeleteCategory(category: SiteCategoryItem) {
+    if (!siteId) return
+    if (!window.confirm(`Delete category “${category.name}”? Existing collections in it will become General (uncategorized).`)) {
+      return
+    }
+    setDeletingCategoryId(category.id)
+    setError(null)
+    setNotice(null)
+    try {
+      await deleteSiteCategory(siteId, category.id)
+      setCategories((current) => current.filter((c) => c.id !== category.id))
+      setCollections((current) =>
+        current.map((col) =>
+          col.category_id === category.id
+            ? { ...col, category_id: null, category_name: null, category_slug: null }
+            : col,
+        ),
+      )
+      if (categoryId === category.id) setCategoryId('')
+      setNotice(`Deleted category “${category.name}”.`)
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Could not delete category.')
+    } finally {
+      setDeletingCategoryId(null)
+    }
+  }
 
   useEffect(() => {
     void loadData()
@@ -178,18 +259,37 @@ export default function SiteCollections() {
         form_fields: includeForm ? formFields : [],
         fee_bearer: feeBearer,
         historical_teller_enabled: historicalTellerEnabled,
+        category_id: categoryId || null,
+        visibility,
+        access_mode: visibility === 'private' ? accessMode : 'public',
       })
       setCollections((current) => [collection, ...current])
+      if (collection.category_id) {
+        setCategories((current) =>
+          current.map((cat) =>
+            cat.id === collection.category_id
+              ? { ...cat, collection_count: (cat.collection_count ?? 0) + 1 }
+              : cat,
+          ),
+        )
+      }
       setName('')
       setSlug('')
       setSlugTouched(false)
       setDescription('')
       setAmount('')
+      setCategoryId('')
+      setVisibility('public')
+      setAccessMode('restricted')
       setFields(initialFields)
       setIncludeForm(true)
       setFeeBearer('customer')
       setHistoricalTellerEnabled(false)
-      setNotice('Collection created as a draft. Publish it when it is ready to accept payments.')
+      setNotice(
+        collection.visibility === 'private'
+          ? 'Private collection created as a draft. Invite people or copy the secret share link, then publish when ready.'
+          : 'Collection created as a draft. Publish it when it is ready to accept payments.',
+      )
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Could not create the collection.')
     } finally {
@@ -247,7 +347,13 @@ export default function SiteCollections() {
 
   async function patchCollectionSetting(
     collection: SiteCollection,
-    patch: { fee_bearer?: 'customer' | 'merchant'; historical_teller_enabled?: boolean },
+    patch: {
+      fee_bearer?: 'customer' | 'merchant'
+      historical_teller_enabled?: boolean
+      category_id?: string | null
+      visibility?: CollectionVisibility
+      access_mode?: CollectionAccessMode
+    },
   ) {
     setError(null)
     setNotice(null)
@@ -256,18 +362,29 @@ export default function SiteCollections() {
       setCollections((current) =>
         current.map((item) => (item.id === updated.id ? updated : item)),
       )
-      setNotice(`Updated settings for ${collection.name}. New checkouts will use this setting.`)
+      setNotice(`Updated settings for ${collection.name}.`)
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Could not update collection settings.')
     }
   }
 
+  function effectiveShareUrl(collection: SiteCollection): string {
+    if (collection.visibility === 'private' && collection.access_mode === 'link' && collection.share_token) {
+      return `${publicBase}${collection.slug}?access=${collection.share_token}`
+    }
+    return `${publicBase}${collection.slug}`
+  }
+
   async function copyLink(collection: SiteCollection) {
     try {
-      await navigator.clipboard.writeText(`${publicBase}${collection.slug}`)
+      await navigator.clipboard.writeText(effectiveShareUrl(collection))
       setCopiedCollectionId(collection.id)
       window.setTimeout(() => setCopiedCollectionId((current) => (current === collection.id ? null : current)), 2200)
-      setNotice('Collection link copied. Published collections also appear automatically on your public site.')
+      setNotice(
+        collection.visibility === 'private'
+          ? 'Private collection link copied. Use Share & Invites to manage invited people or reset link access.'
+          : 'Collection link copied. Published public collections also appear automatically on your public site.',
+      )
       setError(null)
     } catch {
       setError('Could not copy the collection link. Select and copy the URL shown on the card.')
@@ -368,7 +485,7 @@ export default function SiteCollections() {
 
       {activeTab === 'collections' && (
       <>
-      <section id="site-wallet-setup" className="order-3 scroll-mt-6 rounded-panel border border-primary/10 bg-surface p-5 sm:p-7">
+      <section id="site-wallet-setup" className="order-4 scroll-mt-6 rounded-panel border border-primary/10 bg-surface p-5 sm:p-7">
         <h2 className="font-semibold text-primary">Site FossaPay wallet</h2>
         {loading ? (
           <p role="status" className="mt-3 text-sm text-foreground/55">Loading wallet status…</p>
@@ -464,7 +581,81 @@ export default function SiteCollections() {
         )}
       </section>
 
-      <section id="create-collection" className="order-1 rounded-panel border border-primary/10 bg-surface p-5 sm:p-7 scroll-mt-6">
+      <section id="site-categories" className="order-1 rounded-panel border border-primary/10 bg-surface p-5 sm:p-7">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 font-semibold text-primary">
+              <Tag size={18} /> Collection categories
+            </h2>
+            <p className="mt-1 text-sm text-foreground/55">
+              Manually create categories (for example, 100L, 200L, 300L, or Alumni). Subscribers who pick a category get notified first and see their category’s collections at the top of your site.
+            </p>
+          </div>
+          <span className="rounded-pill bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
+            {categories.length} {categories.length === 1 ? 'category' : 'categories'}
+          </span>
+        </div>
+
+        <form onSubmit={(e) => void handleCreateCategory(e)} className="mt-4 grid gap-3 sm:grid-cols-[14rem_1fr_auto] sm:items-end">
+          <label className="block text-xs font-medium">
+            Category name
+            <input
+              required
+              maxLength={60}
+              value={newCategoryName}
+              onChange={(e) => setNewCategoryName(e.target.value)}
+              placeholder="e.g. 200L"
+              className="mt-1.5 h-10 w-full rounded-sm border border-primary/15 bg-background px-3 text-sm outline-none focus:border-primary"
+            />
+          </label>
+          <label className="block text-xs font-medium">
+            Short description <span className="font-normal text-foreground/45">(optional)</span>
+            <input
+              maxLength={200}
+              value={newCategoryDesc}
+              onChange={(e) => setNewCategoryDesc(e.target.value)}
+              placeholder="e.g. 200 Level Computer Science dues and handouts"
+              className="mt-1.5 h-10 w-full rounded-sm border border-primary/15 bg-background px-3 text-sm outline-none focus:border-primary"
+            />
+          </label>
+          <Button type="submit" size="sm" loading={savingCategory} disabled={!newCategoryName.trim()} leftIcon={<Plus size={14} />}>
+            Add category
+          </Button>
+        </form>
+
+        {categories.length > 0 ? (
+          <ul className="mt-4 flex flex-wrap gap-2">
+            {categories.map((cat) => (
+              <li
+                key={cat.id}
+                className="inline-flex items-center gap-2 rounded-pill border border-primary/15 bg-background px-3 py-1.5 text-xs"
+              >
+                <span className="font-semibold text-primary">{cat.name}</span>
+                {typeof cat.collection_count === 'number' && (
+                  <span className="text-foreground/50">
+                    · {cat.collection_count}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={deletingCategoryId === cat.id}
+                  onClick={() => void handleDeleteCategory(cat)}
+                  aria-label={`Delete category ${cat.name}`}
+                  className="ml-0.5 rounded-full p-0.5 text-foreground/45 hover:bg-red-50 hover:text-red-700 disabled:opacity-40"
+                >
+                  <Trash size={13} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-3 text-xs text-foreground/50">
+            No categories created yet. Collections without a category appear under General / All collections.
+          </p>
+        )}
+      </section>
+
+      <section id="create-collection" className="order-2 rounded-panel border border-primary/10 bg-surface p-5 sm:p-7 scroll-mt-6">
         <h2 className="font-semibold text-primary">Create a collection</h2>
         <p className="mt-1 text-sm text-foreground/55">
           Add member details or custom fields. Form responses are saved with each payment for your review.
@@ -615,6 +806,44 @@ export default function SiteCollections() {
           </div>
 
           <div className="grid gap-4 rounded-sm border border-primary/10 p-4 sm:grid-cols-2">
+            <label className="block text-sm font-medium">
+              Category
+              <select
+                aria-label="Collection category"
+                value={categoryId}
+                onChange={(event) => setCategoryId(event.target.value)}
+                className="mt-2 h-10 w-full rounded-sm border border-primary/15 bg-background px-2 text-sm"
+              >
+                <option value="">General (All categories)</option>
+                {categories.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block text-sm font-medium">
+              Visibility &amp; access
+              <select
+                aria-label="Collection visibility"
+                value={visibility === 'public' ? 'public' : accessMode}
+                onChange={(event) => {
+                  const val = event.target.value
+                  if (val === 'public') {
+                    setVisibility('public')
+                    setAccessMode('public')
+                  } else {
+                    setVisibility('private')
+                    setAccessMode(val as CollectionAccessMode)
+                  }
+                }}
+                className="mt-2 h-10 w-full rounded-sm border border-primary/15 bg-background px-2 text-sm"
+              >
+                <option value="public">Public — Listed on site &amp; notifies subscribers</option>
+                <option value="restricted">Private (Restricted) — Only invited people can pay</option>
+                <option value="link">Private (Anyone with link) — Secret link grants access</option>
+              </select>
+            </label>
             <label className="block text-sm font-medium">Checkout fee
               <select value={feeBearer} onChange={(event) => setFeeBearer(event.target.value as 'customer' | 'merchant')} className="mt-2 h-10 w-full rounded-sm border border-primary/15 bg-background px-2 text-sm">
                 <option value="customer">Payer pays the fee</option>
@@ -636,7 +865,7 @@ export default function SiteCollections() {
       {notice && <p role="status" className="text-sm text-emerald-700 dark:text-emerald-300">{notice}</p>}
       {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}
 
-      <section className="order-2">
+      <section className="order-3">
         <div className="mb-4 flex items-center justify-between gap-4">
           <h2 className="text-lg font-semibold text-primary">Collections</h2>
           <span className="text-xs text-foreground/45">{collections.length} total</span>
@@ -652,7 +881,8 @@ export default function SiteCollections() {
         ) : (
           <ul className="space-y-4">
             {collections.map((collection) => {
-              const publicUrl = `${publicBase}${collection.slug}`
+              const publicUrl = effectiveShareUrl(collection)
+              const isPrivate = collection.visibility === 'private'
               const rows = submissions[collection.id]
               const onlineReady = collection.status === 'published' && wallet?.status === 'ready'
               const walletReady = wallet?.status === 'ready'
@@ -680,6 +910,24 @@ export default function SiteCollections() {
                         ].join(' ')}>
                           {collection.status === 'published' ? 'Published' : 'Draft'}
                         </span>
+                        {isPrivate ? (
+                          <span className="inline-flex items-center gap-1 rounded-pill bg-violet-100 px-2.5 py-0.5 text-[11px] font-semibold text-violet-900 dark:bg-violet-500/15 dark:text-violet-300">
+                            {collection.access_mode === 'link' ? <LinkSimple size={11} /> : <Lock size={11} />}
+                            {collection.access_mode === 'link' ? 'Private · Anyone with link' : 'Private · Invite only'}
+                            {typeof collection.invite_count === 'number' && collection.invite_count > 0
+                              ? ` (${collection.invite_count})`
+                              : ''}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-pill bg-primary/5 px-2.5 py-0.5 text-[11px] font-medium text-foreground/70">
+                            <GlobeHemisphereWest size={11} /> Public
+                          </span>
+                        )}
+                        {collection.category_name && (
+                          <span className="inline-flex items-center gap-1 rounded-pill bg-sky-100 px-2.5 py-0.5 text-[11px] font-semibold text-sky-900 dark:bg-sky-500/15 dark:text-sky-300">
+                            <Tag size={11} /> {collection.category_name}
+                          </span>
+                        )}
                         <span className={[
                           'rounded-pill px-2.5 py-0.5 text-[11px] font-medium',
                           onlineReady
@@ -706,17 +954,30 @@ export default function SiteCollections() {
                         )}
                       </div>
                       <p className="mt-1.5 text-sm text-foreground/55">{formatNgn(collection.amount_ngn)} per payer</p>
-                      <p className="mt-1.5 break-all text-xs text-foreground/45">{publicUrl}</p>
+                      <p className="mt-1.5 break-all text-xs text-foreground/45">
+                        {isPrivate && collection.access_mode === 'restricted'
+                          ? 'Hidden from public site — send personal invite links via Share & Invites'
+                          : publicUrl}
+                      </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <Button type="button" variant="secondary" onClick={() => void copyLink(collection)}>
-                        {copiedCollectionId === collection.id ? (
-                          <><Check size={15} /> Copied!</>
-                        ) : (
-                          <><Clipboard size={15} /> Copy link</>
-                        )}
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() => setShareCollectionId(collection.id)}
+                      >
+                        <ShareNetwork size={15} /> {isPrivate ? 'Share & Invites' : 'Share'}
                       </Button>
-                      {site && (
+                      {(!isPrivate || collection.access_mode === 'link') && (
+                        <Button type="button" variant="secondary" onClick={() => void copyLink(collection)}>
+                          {copiedCollectionId === collection.id ? (
+                            <><Check size={15} /> Copied!</>
+                          ) : (
+                            <><Clipboard size={15} /> {isPrivate ? 'Copy secret link' : 'Copy link'}</>
+                          )}
+                        </Button>
+                      )}
+                      {site && !isPrivate && (
                         <>
                           <a
                             href={whatsappShareUrl}
@@ -744,7 +1005,11 @@ export default function SiteCollections() {
                       </Button>
                       {(collection.status === 'published' || collection.historical_teller_enabled) && (
                         <a
-                          href={`/${site?.slug}/collections/${collection.slug}`}
+                          href={
+                            isPrivate && collection.access_mode === 'link' && collection.share_token
+                              ? `/${site?.slug}/collections/${collection.slug}?access=${collection.share_token}`
+                              : `/${site?.slug}/collections/${collection.slug}`
+                          }
                           target="_blank"
                           rel="noopener noreferrer"
                           aria-label={`Open ${collection.name} collection`}
@@ -764,9 +1029,57 @@ export default function SiteCollections() {
                     </p>
                   )}
                   <p className="mt-3 text-xs text-foreground/45">
-                    Published collections appear automatically in the Collections section on your public site. Share this link directly when you need to send someone to this collection.
+                    {isPrivate
+                      ? 'Private collections are hidden from your public site directory and will never blast public subscribers. Invite payers via email, WhatsApp phone, wallet, or secret link.'
+                      : 'Published public collections appear on your public site and notify subscribers following this category.'}
                   </p>
                   <div className="mt-4 flex flex-wrap items-center gap-4 rounded-sm border border-primary/10 bg-background/60 px-3 py-2.5 text-xs">
+                    <label className="flex items-center gap-2 font-medium text-foreground/75">
+                      Category:
+                      <select
+                        aria-label={`Category for ${collection.name}`}
+                        value={collection.category_id ?? ''}
+                        onChange={(e) =>
+                          void patchCollectionSetting(collection, {
+                            category_id: e.target.value || null,
+                          })
+                        }
+                        className="h-8 rounded-sm border border-primary/15 bg-surface px-2 text-xs"
+                      >
+                        <option value="">General</option>
+                        {categories.map((cat) => (
+                          <option key={cat.id} value={cat.id}>
+                            {cat.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-2 font-medium text-foreground/75">
+                      Access:
+                      <select
+                        aria-label={`Access mode for ${collection.name}`}
+                        value={collection.visibility === 'public' ? 'public' : collection.access_mode}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          if (val === 'public') {
+                            void patchCollectionSetting(collection, {
+                              visibility: 'public',
+                              access_mode: 'public',
+                            })
+                          } else {
+                            void patchCollectionSetting(collection, {
+                              visibility: 'private',
+                              access_mode: val as CollectionAccessMode,
+                            })
+                          }
+                        }}
+                        className="h-8 rounded-sm border border-primary/15 bg-surface px-2 text-xs"
+                      >
+                        <option value="public">Public</option>
+                        <option value="restricted">Private · Invite only</option>
+                        <option value="link">Private · Anyone with link</option>
+                      </select>
+                    </label>
                     <label className="flex items-center gap-2 font-medium text-foreground/75">
                       Fee bearer:
                       <select
@@ -856,6 +1169,22 @@ export default function SiteCollections() {
       </section>
       </>
       )}
+
+      {site && shareCollectionId && (() => {
+        const activeShare = collections.find((c) => c.id === shareCollectionId)
+        if (!activeShare) return null
+        return (
+          <CollectionShareModal
+            siteId={siteId}
+            siteSlug={site.slug}
+            collection={activeShare}
+            onClose={() => setShareCollectionId(null)}
+            onCollectionUpdated={(updated) =>
+              setCollections((curr) => curr.map((item) => (item.id === updated.id ? updated : item)))
+            }
+          />
+        )
+      })()}
     </div>
   )
 }

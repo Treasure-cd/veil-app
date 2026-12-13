@@ -27,20 +27,63 @@ export interface SiteTemplate {
   palette?: string[]
 }
 
-export interface PublicSite {
+export interface PublicSiteCategory {
+  id: string
   name: string
   slug: string
-  data: SitePageData
-  published_at: string | null
-  collections: PublicSiteCollection[]
+  description?: string | null
+  collection_count?: number
 }
 
-export interface PublicSiteCollection {
+export interface InvitedPrivateCollection {
+  invite_id: string
+  invite_token: string
+  invite_status: 'invited' | 'paid' | 'revoked' | string
+  site_id: string
+  site_name: string
+  site_slug: string
+  collection_id: string
   name: string
   slug: string
   description: string | null
   amount_ngn: number
   fee_bearer?: 'customer' | 'merchant'
+  has_form?: boolean
+  form_field_count?: number
+  category_id?: string | null
+  category_name?: string | null
+  category_slug?: string | null
+  access_mode?: 'restricted' | 'link' | string
+  online_checkout_ready?: boolean
+  pay_path: string
+  invited_at: string
+  paid_at?: string | null
+}
+
+export interface PublicSite {
+  name: string
+  slug: string
+  data: SitePageData
+  published_at: string | null
+  categories?: PublicSiteCategory[]
+  my_category_ids?: string[]
+  my_categories?: PublicSiteCategory[]
+  my_private_invites?: InvitedPrivateCollection[]
+  collections: PublicSiteCollection[]
+}
+
+export interface PublicSiteCollection {
+  id?: string
+  name: string
+  slug: string
+  description: string | null
+  amount_ngn: number
+  fee_bearer?: 'customer' | 'merchant'
+  category_id?: string | null
+  category_name?: string | null
+  category_slug?: string | null
+  in_my_category?: boolean
+  visibility?: 'public' | 'private'
   has_form?: boolean
   form_field_count?: number
   historical_teller_enabled?: boolean
@@ -89,6 +132,8 @@ export interface SiteSubscriptionStatus {
   site_slug: string
   subscribed: boolean
   subscriber_count: number
+  category_ids?: string[]
+  categories?: PublicSiteCategory[]
 }
 
 export interface MySiteSubscription {
@@ -98,6 +143,7 @@ export interface MySiteSubscription {
   site_slug: string
   site_status: string
   channel: 'whatsapp' | 'email' | 'both' | string
+  categories?: PublicSiteCategory[]
   subscribed_at: string
 }
 
@@ -106,7 +152,12 @@ export const getSiteSubscriptionStatus = (slug: string) =>
 
 export const subscribeToSite = (
   slug: string,
-  payload?: { email?: string; phone_e164?: string; channel?: 'whatsapp' | 'email' | 'both' },
+  payload?: {
+    email?: string
+    phone_e164?: string
+    channel?: 'whatsapp' | 'email' | 'both'
+    category_ids?: string[]
+  },
 ) =>
   api<{
     id: string
@@ -115,6 +166,8 @@ export const subscribeToSite = (
     subscribed: boolean
     already_subscribed: boolean
     channel: string
+    category_ids?: string[]
+    categories?: PublicSiteCategory[]
     subscriber_count: number
   }>(`/v1/public/sites/${encodeURIComponent(slug)}/subscribe`, {
     method: 'POST',

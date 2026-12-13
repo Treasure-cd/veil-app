@@ -1,6 +1,38 @@
+import type { InvitedPrivateCollection } from './sites'
 import { api, apiRawFetch } from './api'
 
 export type CollectionFieldType = 'text' | 'email' | 'number' | 'select' | 'checkbox'
+export type CollectionVisibility = 'public' | 'private'
+export type CollectionAccessMode = 'public' | 'restricted' | 'link'
+
+export interface SiteCategoryItem {
+  id: string
+  site_id: string
+  name: string
+  slug: string
+  description: string | null
+  sort_order: number
+  collection_count?: number
+  created_at: string
+  updated_at: string
+}
+
+export interface CollectionInvite {
+  id: string
+  collection_id: string
+  invitee_name: string | null
+  invitee_email: string | null
+  invitee_phone_e164: string | null
+  invitee_wallet: string | null
+  has_account: boolean
+  invite_token: string
+  invite_path: string
+  status: 'invited' | 'paid' | 'revoked' | string
+  payment_status: string | null
+  notified_at: string | null
+  paid_at: string | null
+  created_at: string
+}
 
 export interface CollectionFormField {
   id: string
@@ -13,12 +45,19 @@ export interface CollectionFormField {
 export interface SiteCollection {
   id: string
   site_id: string
+  category_id?: string | null
+  category_name?: string | null
+  category_slug?: string | null
   name: string
   slug: string
   description: string | null
   amount_ngn: number
   fee_bearer: 'customer' | 'merchant'
   historical_teller_enabled: boolean
+  visibility: CollectionVisibility
+  access_mode: CollectionAccessMode
+  share_token?: string | null
+  invite_count?: number
   form_fields: CollectionFormField[]
   status: 'draft' | 'published'
   created_at: string
@@ -36,6 +75,14 @@ export interface PublicCollection {
   description: string | null
   amount_ngn: number
   fee_bearer: 'customer' | 'merchant'
+  category_id?: string | null
+  category_name?: string | null
+  category_slug?: string | null
+  visibility?: CollectionVisibility
+  access_mode?: CollectionAccessMode
+  access_via?: 'public' | 'invite' | 'share_link' | 'site_admin' | string
+  invitee_name?: string | null
+  invitee_email?: string | null
   historical_teller_enabled: boolean
   online_checkout_ready: boolean
   form_fields: CollectionFormField[]
@@ -288,6 +335,34 @@ function reportQueryParams(filters: CollectionReportFilters): string {
   return q ? `?${q}` : ''
 }
 
+// --- Site Categories ---
+export const listSiteCategories = (siteId: string) =>
+  api<SiteCategoryItem[]>(`/v1/sites/${siteId}/categories`)
+
+export const createSiteCategory = (
+  siteId: string,
+  payload: { name: string; description?: string; sort_order?: number },
+) =>
+  api<SiteCategoryItem>(`/v1/sites/${siteId}/categories`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+
+export const updateSiteCategory = (
+  siteId: string,
+  categoryId: string,
+  payload: { name?: string; description?: string; sort_order?: number },
+) =>
+  api<SiteCategoryItem>(`/v1/sites/${siteId}/categories/${categoryId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+
+export const deleteSiteCategory = (siteId: string, categoryId: string) =>
+  api<{ ok: boolean }>(`/v1/sites/${siteId}/categories/${categoryId}`, {
+    method: 'DELETE',
+  })
+
 export const listSiteCollections = (siteId: string) =>
   api<SiteCollection[]>(`/v1/sites/${siteId}/collections`)
 
@@ -316,6 +391,9 @@ export const createSiteCollection = (
     form_fields: CollectionFormField[]
     fee_bearer?: 'customer' | 'merchant'
     historical_teller_enabled?: boolean
+    category_id?: string | null
+    visibility?: CollectionVisibility
+    access_mode?: CollectionAccessMode
   },
 ) =>
   api<SiteCollection>(`/v1/sites/${siteId}/collections`, {
@@ -332,11 +410,55 @@ export const updateSiteCollection = (
     amount_ngn: number
     fee_bearer: 'customer' | 'merchant'
     historical_teller_enabled: boolean
+    category_id: string | null
+    visibility: CollectionVisibility
+    access_mode: CollectionAccessMode
   }>,
 ) =>
   api<SiteCollection>(`/v1/sites/${siteId}/collections/${collectionId}`, {
     method: 'PATCH',
     body: JSON.stringify(payload),
+  })
+
+export const rotateCollectionShareLink = (siteId: string, collectionId: string) =>
+  api<SiteCollection>(`/v1/sites/${siteId}/collections/${collectionId}/rotate-share-link`, {
+    method: 'POST',
+  })
+
+export const listCollectionInvites = (siteId: string, collectionId: string) =>
+  api<CollectionInvite[]>(`/v1/sites/${siteId}/collections/${collectionId}/invites`)
+
+export const createCollectionInvites = (
+  siteId: string,
+  collectionId: string,
+  payload: {
+    recipients?: string[]
+    name?: string
+    email?: string
+    phone_e164?: string
+    wallet?: string
+    send_notification?: boolean
+  },
+) =>
+  api<{
+    invites: CollectionInvite[]
+    notification: { total: number; whatsapp_sent: number; email_sent: number; failed: number }
+  }>(`/v1/sites/${siteId}/collections/${collectionId}/invites`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+
+export const resendCollectionInvite = (siteId: string, collectionId: string, inviteId: string) =>
+  api<{
+    invite: CollectionInvite
+    notification: { total: number; whatsapp_sent: number; email_sent: number; failed: number }
+  }>(`/v1/sites/${siteId}/collections/${collectionId}/invites/${inviteId}/resend`, {
+    method: 'POST',
+  })
+
+export const revokeCollectionInvite = (siteId: string, collectionId: string, inviteId: string) =>
+  api<CollectionInvite>(`/v1/sites/${siteId}/collections/${collectionId}/invites/${inviteId}`, {
+    method: 'DELETE',
   })
 
 export const publishSiteCollection = (siteId: string, collectionId: string) =>
@@ -481,22 +603,39 @@ export async function downloadSiteReceiptPdf(siteId: string, receiptId: string, 
   triggerBlobDownload(await res.blob(), filename)
 }
 
-// --- Public Collection Checkout & Historical Backfill ---
-export const getPublicCollection = (siteSlug: string, collectionSlug: string) =>
+function accessQueryString(opts?: { invite?: string | null; access?: string | null }): string {
+  const params = new URLSearchParams()
+  if (opts?.invite) params.set('invite', opts.invite)
+  if (opts?.access) params.set('access', opts.access)
+  const q = params.toString()
+  return q ? `?${q}` : ''
+}
+
+// --- Public / Private Collection Checkout & Historical Backfill ---
+export const getPublicCollection = (
+  siteSlug: string,
+  collectionSlug: string,
+  opts?: { invite?: string | null; access?: string | null },
+) =>
   api<PublicCollection>(
-    `/v1/public/sites/${encodeURIComponent(siteSlug)}/collections/${encodeURIComponent(collectionSlug)}`,
+    `/v1/public/sites/${encodeURIComponent(siteSlug)}/collections/${encodeURIComponent(collectionSlug)}${accessQueryString(opts)}`,
   )
 
 export const submitPublicCollection = (
   siteSlug: string,
   collectionSlug: string,
   values: Record<string, string | boolean>,
+  opts?: { invite?: string | null; access?: string | null },
 ) =>
   api<{ payment_intent_id: string; checkout_url: string }>(
-    `/v1/public/sites/${encodeURIComponent(siteSlug)}/collections/${encodeURIComponent(collectionSlug)}/submissions`,
+    `/v1/public/sites/${encodeURIComponent(siteSlug)}/collections/${encodeURIComponent(collectionSlug)}/submissions${accessQueryString(opts)}`,
     {
       method: 'POST',
-      body: JSON.stringify({ values }),
+      body: JSON.stringify({
+        values,
+        ...(opts?.invite ? { invite_token: opts.invite } : {}),
+        ...(opts?.access ? { access_token: opts.access } : {}),
+      }),
     },
   )
 
@@ -504,9 +643,10 @@ export const submitPublicHistoricalTeller = (
   siteSlug: string,
   collectionSlug: string,
   formData: FormData,
+  opts?: { invite?: string | null; access?: string | null },
 ) =>
   api<HistoricalTellerItem>(
-    `/v1/public/sites/${encodeURIComponent(siteSlug)}/collections/${encodeURIComponent(collectionSlug)}/historical-tellers`,
+    `/v1/public/sites/${encodeURIComponent(siteSlug)}/collections/${encodeURIComponent(collectionSlug)}/historical-tellers${accessQueryString(opts)}`,
     {
       method: 'POST',
       body: formData,
@@ -516,6 +656,9 @@ export const submitPublicHistoricalTeller = (
 // --- Ordinary Payer Self-Service History & Receipts ---
 export const listMyCollectionHistory = () =>
   api<{ items: PayerCollectionHistoryItem[] }>('/v1/me/collections')
+
+export const listMyInvitedCollections = () =>
+  api<InvitedPrivateCollection[]>('/v1/me/invited-collections')
 
 export const getMyReceiptDetail = (receiptId: string) =>
   api<ReceiptSummary>(`/v1/me/receipts/${receiptId}`)

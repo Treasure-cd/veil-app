@@ -6,17 +6,20 @@ from typing import Any
 from uuid import UUID
 
 from loguru import logger
-from sqlalchemy import desc, or_
+from sqlalchemy import delete, desc, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from app.models.payment import PaymentIntent
 from app.models.site import Site, utc_now
 from app.models.site_collection import (
+    SiteCategory,
     SiteCollection,
+    SiteCollectionInvite,
     SiteCollectionReceipt,
     SiteCollectionSubmission,
     SiteSubscription,
+    SiteSubscriptionCategory,
 )
 from app.models.user import User
 from app.models.whatsapp import WhatsAppLink
@@ -109,6 +112,115 @@ async def deliver_notification(
     return outcome
 
 
+async def _sync_subscription_categories(
+    db: AsyncSession,
+    *,
+    site_id: UUID,
+    subscription_id: UUID,
+    category_ids: list[UUID],
+) -> list[UUID]:
+    """Replace the category preferences on a subscription with validated site categories."""
+    unique_ids = list(dict.fromkeys(category_ids))
+    valid_ids: list[UUID] = []
+    if unique_ids:
+        valid_rows = (
+            await db.execute(
+                select(SiteCategory.id).where(
+                    SiteCategory.site_id == site_id,
+                    SiteCategory.id.in_(unique_ids),
+                )
+            )
+        ).scalars().all()
+        valid_set = set(valid_rows)
+        valid_ids = [cid for cid in unique_ids if cid in valid_set]
+
+    await db.execute(
+        delete(SiteSubscriptionCategory).where(
+            SiteSubscriptionCategory.subscription_id == subscription_id
+        )
+    )
+    now = utc_now()
+    for cid in valid_ids:
+        db.add(
+            SiteSubscriptionCategory(
+                subscription_id=subscription_id,
+                category_id=cid,
+                created_at=now,
+            )
+        )
+    return valid_ids
+
+
+async def get_subscription_categories_map(
+    db: AsyncSession, subscription_ids: list[UUID]
+) -> dict[UUID, list[SiteCategory]]:
+    if not subscription_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(SiteSubscriptionCategory.subscription_id, SiteCategory)
+            .join(SiteCategory, SiteCategory.id == SiteSubscriptionCategory.category_id)
+            .where(SiteSubscriptionCategory.subscription_id.in_(subscription_ids))
+            .order_by(SiteCategory.sort_order.asc(), SiteCategory.created_at.asc())
+        )
+    ).all()
+    grouped: dict[UUID, list[SiteCategory]] = {sid: [] for sid in subscription_ids}
+    for sub_id, category in rows:
+        grouped.setdefault(sub_id, []).append(category)
+    return grouped
+
+
+async def get_user_subscribed_categories_for_site(
+    db: AsyncSession,
+    *,
+    site_id: UUID,
+    user: User | None = None,
+    phone_e164: str | None = None,
+    email: str | None = None,
+) -> tuple[bool, list[SiteCategory]]:
+    """Return (is_subscribed, subscribed_categories) for an actor on a site."""
+    clean_email = (email or "").strip().lower() or None
+    clean_phone = (phone_e164 or "").strip() or None
+    if user is not None:
+        if not clean_phone:
+            clean_phone = await get_user_whatsapp_phone(db, user.id)
+        if not clean_email and user.email:
+            clean_email = user.email.strip().lower()
+
+    conditions = []
+    if user is not None:
+        conditions.append(SiteSubscription.user_id == user.id)
+    if clean_phone:
+        conditions.append(SiteSubscription.phone_e164 == clean_phone)
+    if clean_email:
+        conditions.append(SiteSubscription.email == clean_email)
+    if not conditions:
+        return False, []
+
+    subs = (
+        await db.execute(
+            select(SiteSubscription).where(
+                SiteSubscription.site_id == site_id,
+                SiteSubscription.is_active == True,  # noqa: E712
+                or_(*conditions),
+            )
+        )
+    ).scalars().all()
+    if not subs:
+        return False, []
+
+    sub_ids = [s.id for s in subs]
+    cat_map = await get_subscription_categories_map(db, sub_ids)
+    seen: set[UUID] = set()
+    categories: list[SiteCategory] = []
+    for sid in sub_ids:
+        for cat in cat_map.get(sid, []):
+            if cat.id not in seen:
+                seen.add(cat.id)
+                categories.append(cat)
+    return True, categories
+
+
 async def subscribe_to_site(
     db: AsyncSession,
     *,
@@ -117,8 +229,9 @@ async def subscribe_to_site(
     phone_e164: str | None = None,
     email: str | None = None,
     channel: str | None = None,
+    category_ids: list[UUID] | None = None,
 ) -> tuple[SiteSubscription, bool]:
-    """Idempotently subscribe a user, phone number, or email to a Site's new collections."""
+    """Idempotently subscribe a user, phone number, or email to a Site (optionally scoped to categories)."""
     clean_email = (email or "").strip().lower() or None
     clean_phone = (phone_e164 or "").strip() or None
 
@@ -173,6 +286,13 @@ async def subscribe_to_site(
             existing.email = clean_email
         existing.updated_at = now
         db.add(existing)
+        if category_ids is not None:
+            await _sync_subscription_categories(
+                db,
+                site_id=site.id,
+                subscription_id=existing.id,
+                category_ids=category_ids,
+            )
         await db.commit()
         await db.refresh(existing)
         return existing, was_inactive
@@ -188,6 +308,14 @@ async def subscribe_to_site(
         updated_at=now,
     )
     db.add(sub)
+    await db.flush()
+    if category_ids is not None:
+        await _sync_subscription_categories(
+            db,
+            site_id=site.id,
+            subscription_id=sub.id,
+            category_ids=category_ids,
+        )
     await db.commit()
     await db.refresh(sub)
     return sub, True
@@ -329,8 +457,16 @@ async def notify_site_subscribers_new_collection(
     site: Site,
     collection: SiteCollection,
 ) -> dict[str, int]:
-    """Notify all active subscribers of a Site when a new collection is published."""
+    """Notify eligible active subscribers of a Site when a new PUBLIC collection is published.
+
+    - Private collections never trigger public subscriber broadcasts.
+    - If the collection belongs to a category (e.g. 200L), only subscribers who chose that
+      category OR subscribed to all categories (no specific category filter) are notified.
+    - If the collection has no category (General), all active site subscribers are notified.
+    """
     stats = {"total": 0, "whatsapp_sent": 0, "email_sent": 0, "failed": 0}
+    if getattr(collection, "visibility", "public") == "private":
+        return stats
     try:
         subs = (
             await db.execute(
@@ -342,6 +478,32 @@ async def notify_site_subscribers_new_collection(
         ).scalars().all()
         if not subs:
             return stats
+
+        category_name: str | None = None
+        if collection.category_id is not None:
+            cat = await db.get(SiteCategory, collection.category_id)
+            category_name = cat.name if cat else None
+            sub_ids = [s.id for s in subs]
+            cat_links = (
+                await db.execute(
+                    select(
+                        SiteSubscriptionCategory.subscription_id,
+                        SiteSubscriptionCategory.category_id,
+                    ).where(SiteSubscriptionCategory.subscription_id.in_(sub_ids))
+                )
+            ).all()
+            cats_by_sub: dict[UUID, set[UUID]] = {}
+            for sid, cid in cat_links:
+                cats_by_sub.setdefault(sid, set()).add(cid)
+
+            subs = [
+                s
+                for s in subs
+                if (not cats_by_sub.get(s.id))
+                or (collection.category_id in cats_by_sub.get(s.id, set()))
+            ]
+            if not subs:
+                return stats
 
         user_ids = [s.user_id for s in subs if s.user_id is not None]
         users_by_id: dict[UUID, User] = {}
@@ -361,15 +523,20 @@ async def notify_site_subscribers_new_collection(
         checkout_url = f"{settings.FRONTEND_URL.rstrip('/')}/{site.slug}/collections/{collection.slug}"
         amount_fmt = format_ngn(collection.amount_ngn)
         desc_line = f"\n{collection.description.strip()[:220]}" if collection.description else ""
-        subject = f"New collection on {site.name}: {collection.name} ({amount_fmt})"
+        cat_prefix = f"[{category_name}] " if category_name else ""
+        cat_line_text = f"Category: {category_name}\n" if category_name else ""
+        cat_line_wa = f"Category: *{category_name}*\n" if category_name else ""
+        subject = f"New collection on {site.name}: {cat_prefix}{collection.name} ({amount_fmt})"
         text_body = (
             f"New collection from {site.name}\n\n"
+            f"{cat_line_text}"
             f"{collection.name} — {amount_fmt}{desc_line}\n\n"
             f"Pay online: {checkout_url}\n"
             f"Or pay directly in WhatsApp by tapping Pay now below."
         )
         wa_body = (
             f"🔔 *New collection from {site.name}*\n\n"
+            f"{cat_line_wa}"
             f"*{collection.name}*\n"
             f"Amount: *{amount_fmt}*{desc_line}\n\n"
             f"Tap *Pay now* to complete payment right here in WhatsApp."
@@ -417,6 +584,98 @@ async def notify_site_subscribers_new_collection(
     return stats
 
 
+async def notify_private_collection_invites(
+    db: AsyncSession,
+    *,
+    site: Site,
+    collection: SiteCollection,
+    invites: list[SiteCollectionInvite],
+) -> dict[str, int]:
+    """Send personalized WhatsApp and/or email invitations for a private collection."""
+    stats = {"total": 0, "whatsapp_sent": 0, "email_sent": 0, "failed": 0}
+    active_invites = [inv for inv in invites if inv.status != "revoked"]
+    if not active_invites:
+        return stats
+
+    try:
+        user_ids = [inv.invitee_user_id for inv in active_invites if inv.invitee_user_id is not None]
+        users_by_id: dict[UUID, User] = {}
+        phones_by_user: dict[UUID, str] = {}
+        if user_ids:
+            users = (
+                await db.execute(select(User).where(User.id.in_(user_ids)))
+            ).scalars().all()
+            users_by_id = {u.id: u for u in users}
+            links = (
+                await db.execute(
+                    select(WhatsAppLink).where(WhatsAppLink.merchant_id.in_(user_ids))
+                )
+            ).scalars().all()
+            phones_by_user = {lnk.merchant_id: lnk.phone_e164 for lnk in links}
+
+        amount_fmt = format_ngn(collection.amount_ngn)
+        desc_line = f"\n{collection.description.strip()[:220]}" if collection.description else ""
+        action_hint = "fill the form and pay" if collection.form_fields else "complete payment"
+        now = utc_now()
+        stats["total"] = len(active_invites)
+
+        for inv in active_invites:
+            user = users_by_id.get(inv.invitee_user_id) if inv.invitee_user_id else None
+            phone = inv.invitee_phone_e164 or (phones_by_user.get(user.id) if user else None)
+            email = (inv.invitee_email or (user.email if user else None) or "").strip().lower() or None
+            personal_url = (
+                f"{settings.FRONTEND_URL.rstrip('/')}/{site.slug}/collections/{collection.slug}"
+                f"?invite={inv.invite_token}"
+            )
+            greeting = f"Hi {inv.invitee_name},\n\n" if inv.invitee_name else ""
+            subject = f"Private payment invite from {site.name}: {collection.name} ({amount_fmt})"
+            text_body = (
+                f"{greeting}"
+                f"{site.name} invited you to a private collection on Veil.\n\n"
+                f"Collection: {collection.name}\n"
+                f"Amount: {amount_fmt}{desc_line}\n\n"
+                f"Use your personal link to {action_hint}:\n{personal_url}"
+            )
+            wa_body = (
+                f"🔒 *Private payment invite from {site.name}*\n\n"
+                f"*{collection.name}*\n"
+                f"Amount: *{amount_fmt}*{desc_line}\n\n"
+                f"Tap *Pay now* to {action_hint} in WhatsApp, or open your personal link:\n{personal_url}"
+            )[:980]
+            wa_interactive = buttons(
+                wa_body,
+                [(f"pay_col:{collection.id}", "Pay now")],
+                footer=f"Veil · Private invite · {site.name}"[:60],
+            )
+
+            delivered_any = False
+            if phone:
+                try:
+                    await send_whatsapp(phone, message=wa_interactive)
+                    stats["whatsapp_sent"] += 1
+                    delivered_any = True
+                except Exception as exc:
+                    logger.warning("Private invite WhatsApp failed for {}: {}", phone, exc)
+                    stats["failed"] += 1
+            if email:
+                try:
+                    await send_email(email, subject=subject, text_body=text_body)
+                    stats["email_sent"] += 1
+                    delivered_any = True
+                except (EmailNotConfiguredError, EmailDeliveryError, Exception) as exc:
+                    logger.warning("Private invite email failed for {}: {}", email, exc)
+                    stats["failed"] += 1
+
+            if delivered_any:
+                inv.notified_at = now
+                inv.updated_at = now
+                db.add(inv)
+        await db.commit()
+    except Exception:
+        logger.exception("Failed sending private invites for collection {}", collection.id)
+    return stats
+
+
 async def notify_payer_collection_receipt(
     db: AsyncSession,
     *,
@@ -440,6 +699,20 @@ async def notify_payer_collection_receipt(
                 )
             )
         ).scalars().first()
+        if submission is not None:
+            linked_invite = (
+                await db.execute(
+                    select(SiteCollectionInvite).where(
+                        SiteCollectionInvite.submission_id == submission.id
+                    )
+                )
+            ).scalars().first()
+            if linked_invite is not None and linked_invite.status != "paid":
+                linked_invite.status = "paid"
+                linked_invite.paid_at = utc_now()
+                linked_invite.updated_at = utc_now()
+                db.add(linked_invite)
+                await db.commit()
         if receipt is None:
             receipt = (
                 await db.execute(

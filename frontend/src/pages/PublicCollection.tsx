@@ -9,7 +9,10 @@ import {
   FileArrowUp,
   Info,
   Lightning,
+  LinkSimple,
+  Lock,
   Receipt,
+  Tag,
 } from '@phosphor-icons/react'
 import {
   clearPendingCollectionCheckout,
@@ -98,12 +101,15 @@ export default function PublicCollectionPage() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const resubmitId = searchParams.get('resubmit')
+  const inviteToken = searchParams.get('invite')
+  const accessToken = searchParams.get('access')
 
   const [collection, setCollection] = useState<PublicCollection | null>(null)
   const [values, setValues] = useState<Record<string, FormValue>>({})
   const [mode, setMode] = useState<'online' | 'historical'>(resubmitId ? 'historical' : 'online')
   const [loading, setLoading] = useState(true)
   const [notFound, setNotFound] = useState(false)
+  const [accessDenied, setAccessDenied] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
@@ -131,8 +137,12 @@ export default function PublicCollectionPage() {
     const previousTitle = document.title
     setLoading(true)
     setNotFound(false)
+    setAccessDenied(false)
     setError(null)
-    void getPublicCollection(siteSlug, collectionSlug)
+    void getPublicCollection(siteSlug, collectionSlug, {
+      invite: inviteToken,
+      access: accessToken,
+    })
       .then((result) => {
         if (!active) return
         setCollection(result)
@@ -145,7 +155,10 @@ export default function PublicCollectionPage() {
       })
       .catch((err: unknown) => {
         if (!active) return
-        if (err instanceof ApiError && err.status === 404) {
+        if (err instanceof ApiError && err.status === 403) {
+          setAccessDenied(true)
+          setError(err.message || 'This is a private collection. Open your personal invite link or sign in with an invited account.')
+        } else if (err instanceof ApiError && err.status === 404) {
           setNotFound(true)
           setError('This collection isn’t accepting public submissions right now. It may be unpublished, paused, or the link may have changed.')
         } else {
@@ -159,7 +172,7 @@ export default function PublicCollectionPage() {
       active = false
       document.title = previousTitle
     }
-  }, [siteSlug, collectionSlug, reloadKey, resubmitId])
+  }, [siteSlug, collectionSlug, reloadKey, resubmitId, inviteToken, accessToken])
 
   function setFieldValue(field: CollectionFormField, value: FormValue) {
     setValues((current) => ({ ...current, [field.id]: value }))
@@ -190,7 +203,10 @@ export default function PublicCollectionPage() {
     setSubmitting(true)
     setError(null)
     try {
-      const result = await submitPublicCollection(siteSlug, collectionSlug, values)
+      const result = await submitPublicCollection(siteSlug, collectionSlug, values, {
+        invite: inviteToken,
+        access: accessToken,
+      })
       savePendingCollectionCheckout(siteSlug, collectionSlug, {
         paymentIntentId: result.payment_intent_id,
         checkoutUrl: result.checkout_url,
@@ -232,7 +248,10 @@ export default function PublicCollectionPage() {
       if (claimedPaidAt) fd.append('claimed_paid_at', new Date(claimedPaidAt).toISOString())
       if (resubmitId) fd.append('parent_submission_id', resubmitId)
       fd.append('response_data_json', JSON.stringify(values))
-      const created = await submitPublicHistoricalTeller(siteSlug, collectionSlug, fd)
+      const created = await submitPublicHistoricalTeller(siteSlug, collectionSlug, fd, {
+        invite: inviteToken,
+        access: accessToken,
+      })
       setTellerSubmitted(created)
       setTellerFile(null)
     } catch (err: unknown) {
@@ -291,14 +310,23 @@ export default function PublicCollectionPage() {
       <div className="flex min-h-screen flex-col bg-neutral-50 px-4 py-10 text-neutral-900 sm:py-16">
         <main className="mx-auto flex w-full max-w-xl flex-1 items-center">
           <section className="w-full rounded-xl bg-white p-6 text-center shadow-sm sm:p-9">
+            {accessDenied && (
+              <div className="mx-auto mb-3 grid size-12 place-items-center rounded-full bg-violet-100 text-violet-900">
+                <Lock size={22} weight="fill" aria-hidden="true" />
+              </div>
+            )}
             <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
-              {notFound ? 'This collection isn’t available' : 'Could not load this collection'}
+              {accessDenied
+                ? 'You need access to this private collection'
+                : notFound
+                  ? 'This collection isn’t available'
+                  : 'Could not load this collection'}
             </h1>
             <p role="alert" className="mt-3 text-sm leading-relaxed text-neutral-600">
               {error}
             </p>
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-              {!notFound && (
+              {!notFound && !accessDenied && (
                 <button
                   type="button"
                   onClick={() => setReloadKey((current) => current + 1)}
@@ -306,6 +334,14 @@ export default function PublicCollectionPage() {
                 >
                   <ArrowClockwise size={16} /> Try again
                 </button>
+              )}
+              {accessDenied && (
+                <Link
+                  to="/my-collections"
+                  className="inline-flex h-10 items-center gap-2 rounded-md bg-neutral-900 px-4 text-sm font-medium text-white transition-colors hover:bg-neutral-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
+                >
+                  <Lock size={16} /> Sign in to check my invites
+                </Link>
               )}
               {siteSlug && (
                 <Link
@@ -319,12 +355,14 @@ export default function PublicCollectionPage() {
                   <ArrowLeft size={16} /> Visit organization page
                 </Link>
               )}
-              <Link
-                to="/my-collections"
-                className="inline-flex h-10 items-center gap-2 rounded-md border border-neutral-300 px-4 text-sm font-medium text-neutral-800 transition-colors hover:bg-neutral-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
-              >
-                <Receipt size={16} /> Track your receipts
-              </Link>
+              {!accessDenied && (
+                <Link
+                  to="/my-collections"
+                  className="inline-flex h-10 items-center gap-2 rounded-md border border-neutral-300 px-4 text-sm font-medium text-neutral-800 transition-colors hover:bg-neutral-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
+                >
+                  <Receipt size={16} /> Track your receipts
+                </Link>
+              )}
             </div>
           </section>
         </main>
@@ -390,7 +428,26 @@ export default function PublicCollectionPage() {
             </Link>
           </div>
 
-          <h1 className="mt-5 text-2xl font-semibold tracking-tight sm:text-3xl">{collection.name}</h1>
+          {(collection.visibility === 'private' || collection.category_name) && (
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              {collection.visibility === 'private' && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-violet-100 px-2.5 py-0.5 text-[11px] font-semibold text-violet-900">
+                  {collection.access_via === 'share_link' ? (
+                    <><LinkSimple size={12} /> Private collection · Shared link</>
+                  ) : (
+                    <><Lock size={12} weight="fill" /> Private collection · Invited access</>
+                  )}
+                </span>
+              )}
+              {collection.category_name && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2.5 py-0.5 text-[11px] font-semibold text-sky-900">
+                  <Tag size={12} /> {collection.category_name}
+                </span>
+              )}
+            </div>
+          )}
+
+          <h1 className="mt-4 text-2xl font-semibold tracking-tight sm:text-3xl">{collection.name}</h1>
           {collection.description && (
             <p className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-neutral-600">
               {collection.description}

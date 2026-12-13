@@ -7,11 +7,19 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.site import Site
-from app.models.site_collection import SiteAuditEvent, SiteCollection, SiteSubscription
+from app.models.site_collection import (
+    SiteAuditEvent,
+    SiteCategory,
+    SiteCollection,
+    SiteSubscription,
+)
 from app.models.user import User
 from app.routers.dependencies import get_current_user, get_optional_user
+from app.services import site_collections as collection_service
 from app.services import sites as site_service
 from app.services.notifications import (
+    get_subscription_categories_map,
+    get_user_subscribed_categories_for_site,
     is_subscribed_to_site,
     list_user_subscriptions,
     subscribe_to_site,
@@ -109,30 +117,86 @@ class PublicSiteResponse(BaseModel):
     slug: str
     data: dict[str, Any]
     published_at: datetime | None
+    categories: list[dict[str, Any]] = Field(default_factory=list)
+    my_category_ids: list[str] = Field(default_factory=list)
+    my_categories: list[dict[str, Any]] = Field(default_factory=list)
+    my_private_invites: list[dict[str, Any]] = Field(default_factory=list)
     collections: list[dict[str, Any]] = Field(default_factory=list)
 
 
-def _public_response(site: Site, collections: list[SiteCollection] | None = None) -> PublicSiteResponse:
+def _public_response(
+    site: Site,
+    collections: list[SiteCollection] | None = None,
+    *,
+    categories: list[SiteCategory] | None = None,
+    my_categories: list[SiteCategory] | None = None,
+    my_private_invites: list[dict[str, Any]] | None = None,
+) -> PublicSiteResponse:
     wallet_ready = site.fossapay_setup_status == "ready"
+    cats_list = categories or []
+    cats_by_id = {c.id: c for c in cats_list}
+    my_cat_list = my_categories or []
+    my_cat_ids = {c.id for c in my_cat_list}
+
+    col_counts: dict[UUID, int] = {}
+    for col in collections or []:
+        if col.category_id is not None:
+            col_counts[col.category_id] = col_counts.get(col.category_id, 0) + 1
+
+    # Order signed-in user's subscribed categories first while preserving recency within each bucket.
+    ordered_collections = list(collections or [])
+    if my_cat_ids:
+        ordered_collections.sort(
+            key=lambda c: 0 if (c.category_id in my_cat_ids) else 1
+        )
+
     return PublicSiteResponse(
         name=site.name,
         slug=site.slug,
         data=site.published_data or {},
         published_at=site.published_at,
+        categories=[
+            {
+                "id": str(cat.id),
+                "name": cat.name,
+                "slug": cat.slug,
+                "description": cat.description,
+                "collection_count": col_counts.get(cat.id, 0),
+            }
+            for cat in cats_list
+        ],
+        my_category_ids=[str(c.id) for c in my_cat_list],
+        my_categories=[
+            {"id": str(c.id), "name": c.name, "slug": c.slug}
+            for c in my_cat_list
+        ],
+        my_private_invites=my_private_invites or [],
         collections=[
             {
+                "id": str(collection.id),
                 "name": collection.name,
                 "slug": collection.slug,
                 "description": collection.description,
                 "amount_ngn": collection.amount_ngn,
                 "fee_bearer": collection.fee_bearer,
+                "category_id": str(collection.category_id) if collection.category_id else None,
+                "category_name": cats_by_id[collection.category_id].name
+                if collection.category_id and collection.category_id in cats_by_id
+                else None,
+                "category_slug": cats_by_id[collection.category_id].slug
+                if collection.category_id and collection.category_id in cats_by_id
+                else None,
+                "in_my_category": bool(
+                    my_cat_ids and collection.category_id in my_cat_ids
+                ),
+                "visibility": collection.visibility,
                 "has_form": bool(collection.form_fields),
                 "form_field_count": len(collection.form_fields or []),
                 "historical_teller_enabled": bool(collection.historical_teller_enabled),
                 "online_checkout_ready": collection.status == "published" and wallet_ready,
                 "published_at": collection.published_at,
             }
-            for collection in (collections or [])
+            for collection in ordered_collections
         ],
     )
 
@@ -333,21 +397,44 @@ async def list_site_audit_events(
 @router.get("/public/sites/{slug}", response_model=PublicSiteResponse)
 async def read_public_site(
     slug: str,
+    current_user: User | None = Depends(get_optional_user),
     db: AsyncSession = Depends(get_session),
 ):
     site = await site_service.get_public_site(db, slug)
     result = await db.execute(
         select(SiteCollection)
-        .where(SiteCollection.site_id == site.id, SiteCollection.status == "published")
+        .where(
+            SiteCollection.site_id == site.id,
+            SiteCollection.status == "published",
+            SiteCollection.visibility == "public",
+        )
         .order_by(desc(SiteCollection.published_at), desc(SiteCollection.created_at))
     )
-    return _public_response(site, list(result.scalars().all()))
+    collections = list(result.scalars().all())
+    categories = await collection_service.list_site_categories(db, site.id)
+    my_categories: list[SiteCategory] = []
+    my_private_invites: list[dict[str, Any]] = []
+    if current_user is not None:
+        _, my_categories = await get_user_subscribed_categories_for_site(
+            db, site_id=site.id, user=current_user
+        )
+        my_private_invites = await collection_service.list_user_invited_collections(
+            db, current_user, site_id=site.id
+        )
+    return _public_response(
+        site,
+        collections,
+        categories=categories,
+        my_categories=my_categories,
+        my_private_invites=my_private_invites,
+    )
 
 
 class SiteSubscribeRequest(BaseModel):
     email: str | None = Field(default=None, max_length=255)
     phone_e164: str | None = Field(default=None, max_length=32)
     channel: str | None = Field(default=None, max_length=16)
+    category_ids: list[UUID] | None = Field(default=None, max_length=50)
 
 
 class SiteUnsubscribeRequest(BaseModel):
@@ -373,6 +460,7 @@ async def list_my_site_subscriptions(
     db: AsyncSession = Depends(get_session),
 ):
     rows = await list_user_subscriptions(db, user=current_user)
+    cat_map = await get_subscription_categories_map(db, [sub.id for sub, _ in rows])
     return [
         {
             "id": str(sub.id),
@@ -381,6 +469,10 @@ async def list_my_site_subscriptions(
             "site_slug": site.slug,
             "site_status": site.status,
             "channel": sub.channel,
+            "categories": [
+                {"id": str(c.id), "name": c.name, "slug": c.slug}
+                for c in cat_map.get(sub.id, [])
+            ],
             "subscribed_at": sub.created_at,
         }
         for sub, site in rows
@@ -395,14 +487,23 @@ async def get_public_site_subscription_status(
 ):
     site = await site_service.get_public_site(db, slug)
     count = await _active_subscriber_count(db, site.id)
+    categories = await collection_service.list_site_categories(db, site.id)
     subscribed = False
+    subscribed_categories: list[SiteCategory] = []
     if current_user is not None:
-        subscribed = await is_subscribed_to_site(db, site_id=site.id, user=current_user)
+        subscribed, subscribed_categories = await get_user_subscribed_categories_for_site(
+            db, site_id=site.id, user=current_user
+        )
     return {
         "site_id": str(site.id),
         "site_slug": site.slug,
         "subscribed": subscribed,
         "subscriber_count": count,
+        "category_ids": [str(c.id) for c in subscribed_categories],
+        "categories": [
+            {"id": str(c.id), "name": c.name, "slug": c.slug, "description": c.description}
+            for c in categories
+        ],
     }
 
 
@@ -449,8 +550,11 @@ async def subscribe_public_site(
         phone_e164=clean_phone,
         email=clean_email,
         channel=channel,
+        category_ids=req.category_ids,
     )
     count = await _active_subscriber_count(db, site.id)
+    cat_map = await get_subscription_categories_map(db, [sub.id])
+    chosen_cats = cat_map.get(sub.id, [])
     return {
         "id": str(sub.id),
         "site_id": str(site.id),
@@ -458,6 +562,8 @@ async def subscribe_public_site(
         "subscribed": True,
         "already_subscribed": not created,
         "channel": sub.channel,
+        "category_ids": [str(c.id) for c in chosen_cats],
+        "categories": [{"id": str(c.id), "name": c.name, "slug": c.slug} for c in chosen_cats],
         "subscriber_count": count,
     }
 
@@ -522,6 +628,7 @@ async def list_site_subscribers(
             .order_by(desc(SiteSubscription.created_at))
         )
     ).scalars().all()
+    cat_map = await get_subscription_categories_map(db, [r.id for r in rows])
     return {
         "site_id": str(site.id),
         "count": len(rows),
@@ -534,6 +641,10 @@ async def list_site_subscribers(
                 "has_user": r.user_id is not None,
                 "phone_masked": mask_phone(r.phone_e164) if r.phone_e164 else None,
                 "email": r.email,
+                "categories": [
+                    {"id": str(c.id), "name": c.name, "slug": c.slug}
+                    for c in cat_map.get(r.id, [])
+                ],
                 "created_at": r.created_at,
             }
             for r in rows

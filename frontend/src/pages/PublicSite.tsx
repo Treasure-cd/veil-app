@@ -36,6 +36,16 @@ export default function PublicSitePage() {
   const [error, setError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
 
+  const refreshSiteSilently = () => {
+    void getPublicSite(slug)
+      .then((result) => {
+        setSite(result)
+      })
+      .catch(() => {
+        // Non-fatal background refresh after subscription change
+      })
+  }
+
   useEffect(() => {
     let active = true
     const previousTitle = document.title
@@ -163,10 +173,18 @@ export default function PublicSitePage() {
           siteSlug={site.slug}
           data={site.data}
           collections={site.collections}
+          categories={site.categories}
+          myCategories={site.my_categories}
+          myPrivateInvites={site.my_private_invites}
           publishedAt={site.published_at}
         />
       </div>
-      <SiteSubscribeBar siteSlug={site.slug} siteName={site.name} />
+      <SiteSubscribeBar
+        siteSlug={site.slug}
+        siteName={site.name}
+        categories={site.categories}
+        onSubscriptionChanged={refreshSiteSilently}
+      />
       <VeilFooter />
     </div>
   )

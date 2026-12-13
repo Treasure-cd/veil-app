@@ -9,6 +9,24 @@ from sqlmodel import Field, SQLModel
 from app.models.site import utc_now
 
 
+class SiteCategory(SQLModel, table=True):
+    """Admin-defined category for grouping site collections (e.g. 100L, 200L, Alumni)."""
+
+    __tablename__ = "site_categories"
+    __table_args__ = (
+        UniqueConstraint("site_id", "slug", name="uq_site_categories_site_slug"),
+    )
+
+    id: UUID = Field(primary_key=True, default_factory=uuid4)
+    site_id: UUID = Field(foreign_key="sites.id", index=True)
+    name: str = Field(max_length=60)
+    slug: str = Field(max_length=64)
+    description: str | None = Field(default=None, max_length=200)
+    sort_order: int = Field(default=0)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
 class SiteCollection(SQLModel, table=True):
     __tablename__ = "site_collections"
     __table_args__ = (
@@ -17,12 +35,20 @@ class SiteCollection(SQLModel, table=True):
 
     id: UUID = Field(primary_key=True, default_factory=uuid4)
     site_id: UUID = Field(foreign_key="sites.id", index=True)
+    category_id: UUID | None = Field(
+        default=None, foreign_key="site_categories.id", index=True
+    )
     name: str = Field(max_length=80)
     slug: str = Field(max_length=48)
     description: str | None = Field(default=None, max_length=500)
     amount_ngn: int = Field(ge=1)
     fee_bearer: str = Field(default="customer", max_length=16)
     historical_teller_enabled: bool = Field(default=False)
+    visibility: str = Field(default="public", max_length=16, index=True)
+    access_mode: str = Field(default="public", max_length=24, index=True)
+    share_token: str | None = Field(
+        default=None, max_length=64, unique=True, index=True
+    )
     form_fields: list[dict[str, Any]] = Field(
         default_factory=list,
         sa_column=Column(
@@ -280,5 +306,52 @@ class SiteSubscription(SQLModel, table=True):
     email: str | None = Field(default=None, max_length=255, index=True)
     channel: str = Field(default="whatsapp", max_length=16)
     is_active: bool = Field(default=True, index=True)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
+class SiteSubscriptionCategory(SQLModel, table=True):
+    """Links a SiteSubscription to specific SiteCategory preferences (empty = all categories)."""
+
+    __tablename__ = "site_subscription_categories"
+    __table_args__ = (
+        UniqueConstraint(
+            "subscription_id",
+            "category_id",
+            name="uq_site_sub_categories_sub_cat",
+        ),
+    )
+
+    id: UUID = Field(primary_key=True, default_factory=uuid4)
+    subscription_id: UUID = Field(foreign_key="site_subscriptions.id", index=True)
+    category_id: UUID = Field(foreign_key="site_categories.id", index=True)
+    created_at: datetime = Field(default_factory=utc_now)
+
+
+class SiteCollectionInvite(SQLModel, table=True):
+    """Direct invitation to a private collection (Google Docs-style sharing by phone/email/wallet/link)."""
+
+    __tablename__ = "site_collection_invites"
+
+    id: UUID = Field(primary_key=True, default_factory=uuid4)
+    collection_id: UUID = Field(foreign_key="site_collections.id", index=True)
+    site_id: UUID = Field(foreign_key="sites.id", index=True)
+    invited_by_user_id: UUID | None = Field(default=None, foreign_key="user.id")
+    invitee_user_id: UUID | None = Field(default=None, foreign_key="user.id", index=True)
+    invitee_name: str | None = Field(default=None, max_length=120)
+    invitee_email: str | None = Field(default=None, max_length=255, index=True)
+    invitee_phone_e164: str | None = Field(default=None, max_length=32, index=True)
+    invitee_wallet: str | None = Field(default=None, max_length=64, index=True)
+    invite_token: str = Field(max_length=64, unique=True, index=True)
+    status: str = Field(default="invited", max_length=24, index=True)
+    notified_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=False), nullable=True)
+    )
+    paid_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=False), nullable=True)
+    )
+    submission_id: UUID | None = Field(
+        default=None, foreign_key="site_collection_submissions.id", index=True
+    )
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)

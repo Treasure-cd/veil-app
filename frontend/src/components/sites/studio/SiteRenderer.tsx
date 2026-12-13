@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import {
   ArrowRight,
@@ -7,13 +7,21 @@ import {
   Clock,
   EnvelopeSimple,
   Lightning,
+  Lock,
+  MagnifyingGlass,
   MapPin,
   Receipt,
   ShieldCheck,
   Sparkle,
+  Star,
+  Tag,
 } from '@phosphor-icons/react'
 import { safeSiteLinkUrl } from '../../../lib/publicCollectionUx'
-import type { PublicSiteCollection } from '../../../services/sites'
+import type {
+  InvitedPrivateCollection,
+  PublicSiteCategory,
+  PublicSiteCollection,
+} from '../../../services/sites'
 import {
   buttonRadiusClass,
   containerMaxWidthClass,
@@ -67,6 +75,9 @@ export interface SiteRendererProps {
   siteSlug: string
   data: SitePageData
   collections: PublicSiteCollection[]
+  categories?: PublicSiteCategory[]
+  myCategories?: PublicSiteCategory[]
+  myPrivateInvites?: InvitedPrivateCollection[]
   publishedAt?: string | null
   draftCollectionCount?: number
   interactivePreview?: boolean
@@ -79,12 +90,41 @@ export function SiteRenderer({
   siteSlug,
   data,
   collections,
+  categories = [],
+  myCategories = [],
+  myPrivateInvites = [],
   publishedAt,
   draftCollectionCount = 0,
   interactivePreview = false,
   selectedSectionId = null,
   onSelectSection,
 }: SiteRendererProps) {
+  const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('all')
+  const [collectionSearch, setCollectionSearch] = useState('')
+
+  const hasMyCategories = myCategories.length > 0
+  const hasUncategorized = useMemo(
+    () => collections.some((c) => !c.category_id),
+    [collections],
+  )
+  const filteredCollections = useMemo(() => {
+    const query = collectionSearch.trim().toLowerCase()
+    return collections.filter((col) => {
+      if (selectedCategoryFilter === 'my_categories') {
+        if (!col.in_my_category) return false
+      } else if (selectedCategoryFilter === 'general') {
+        if (col.category_id) return false
+      } else if (selectedCategoryFilter !== 'all') {
+        if (col.category_id !== selectedCategoryFilter) return false
+      }
+      if (!query) return true
+      return (
+        col.name.toLowerCase().includes(query) ||
+        (col.description ?? '').toLowerCase().includes(query) ||
+        (col.category_name ?? '').toLowerCase().includes(query)
+      )
+    })
+  }, [collections, selectedCategoryFilter, collectionSearch])
   const root: SiteRootProps = data?.root?.props ?? {}
   const pageBg = safeColor(root.backgroundColor, '#F7FAF8')
   const surfaceBg = safeColor(root.surfaceColor, '#FFFFFF')
@@ -373,9 +413,184 @@ export function SiteRenderer({
               )}
             </div>
 
-            {collections.length > 0 ? (
+            {/* Invited Private Collections for Signed-in Users */}
+            {!interactivePreview && myPrivateInvites.length > 0 && (
+              <div
+                aria-label="Private collections you were invited to"
+                className="mb-10 rounded-2xl border border-violet-200 bg-violet-50/70 p-5 sm:p-6"
+              >
+                <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-violet-900">
+                  <Lock size={14} weight="fill" aria-hidden="true" />
+                  <span>Invited private collections</span>
+                  <span className="rounded-full bg-violet-200/70 px-2 py-0.5 text-[11px] normal-case tracking-normal">
+                    {myPrivateInvites.length}
+                  </span>
+                </div>
+                <p className="mt-1.5 text-xs text-violet-950/75">
+                  Only visible to you because the site admin invited your account.
+                </p>
+                <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {myPrivateInvites.map((inv) => (
+                    <Link
+                      key={inv.invite_id}
+                      to={inv.pay_path}
+                      className="group flex flex-col justify-between rounded-xl border border-violet-200/80 bg-white p-5 shadow-xs transition hover:-translate-y-0.5 hover:border-violet-400 hover:shadow-sm"
+                    >
+                      <div>
+                        <div className="flex items-start justify-between gap-2">
+                          <h3 className="text-base font-semibold text-neutral-900">{inv.name}</h3>
+                          <span className="shrink-0 rounded-full bg-violet-100 px-2.5 py-0.5 text-xs font-bold tabular-nums text-violet-900">
+                            {formatNgn(inv.amount_ngn)}
+                          </span>
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-semibold text-violet-900">
+                            <Lock size={10} weight="fill" /> Private invite
+                          </span>
+                          {inv.category_name && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-neutral-100 px-2 py-0.5 text-[10px] font-medium text-neutral-700">
+                              <Tag size={10} /> {inv.category_name}
+                            </span>
+                          )}
+                          {inv.invite_status === 'paid' && (
+                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                              Paid
+                            </span>
+                          )}
+                        </div>
+                        {inv.description && (
+                          <p className="mt-2.5 line-clamp-2 text-xs text-neutral-600">{inv.description}</p>
+                        )}
+                      </div>
+                      <span className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-violet-900 group-hover:underline">
+                        {inv.has_form ? 'Fill form & pay' : 'Pay now'}
+                        <ArrowRight size={13} />
+                      </span>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Category filter bar & search (personalized category-first for signed-in subscribers) */}
+            {collections.length > 0 && !interactivePreview && (categories.length > 0 || collections.length > 1) && (
+              <div className="mb-8 space-y-3">
+                {hasMyCategories && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-black/10 px-4 py-2.5 text-xs" style={{ backgroundColor: surfaceBg }}>
+                    <Star size={14} weight="fill" style={{ color: primaryColor }} aria-hidden="true" />
+                    <span>
+                      Showing your subscribed {myCategories.length === 1 ? 'category' : 'categories'} first:{' '}
+                      <strong>{myCategories.map((c) => c.name).join(', ')}</strong>. You can switch categories or search all collections below.
+                    </span>
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Filter collections by category">
+                    {hasMyCategories && (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={selectedCategoryFilter === 'my_categories'}
+                        onClick={() => setSelectedCategoryFilter('my_categories')}
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                          selectedCategoryFilter === 'my_categories'
+                            ? 'shadow-xs'
+                            : 'border border-black/12 hover:bg-black/5'
+                        }`}
+                        style={
+                          selectedCategoryFilter === 'my_categories'
+                            ? { backgroundColor: primaryColor, color: primaryOnDark }
+                            : { backgroundColor: surfaceBg }
+                        }
+                      >
+                        <Star size={12} weight="fill" />
+                        My category ({myCategories.map((c) => c.name).join(', ')})
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={selectedCategoryFilter === 'all'}
+                      onClick={() => setSelectedCategoryFilter('all')}
+                      className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                        selectedCategoryFilter === 'all'
+                          ? 'shadow-xs'
+                          : 'border border-black/12 hover:bg-black/5'
+                      }`}
+                      style={
+                        selectedCategoryFilter === 'all'
+                          ? { backgroundColor: primaryColor, color: primaryOnDark }
+                          : { backgroundColor: surfaceBg }
+                      }
+                    >
+                      All collections ({collections.length})
+                    </button>
+                    {categories.map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={selectedCategoryFilter === cat.id}
+                        onClick={() => setSelectedCategoryFilter(cat.id)}
+                        className={`inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                          selectedCategoryFilter === cat.id
+                            ? 'shadow-xs'
+                            : 'border border-black/12 hover:bg-black/5'
+                        }`}
+                        style={
+                          selectedCategoryFilter === cat.id
+                            ? { backgroundColor: primaryColor, color: primaryOnDark }
+                            : { backgroundColor: surfaceBg }
+                        }
+                      >
+                        <Tag size={11} />
+                        {cat.name}
+                        {typeof cat.collection_count === 'number' && (
+                          <span className="opacity-70">({cat.collection_count})</span>
+                        )}
+                      </button>
+                    ))}
+                    {hasUncategorized && categories.length > 0 && (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={selectedCategoryFilter === 'general'}
+                        onClick={() => setSelectedCategoryFilter('general')}
+                        className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                          selectedCategoryFilter === 'general'
+                            ? 'shadow-xs'
+                            : 'border border-black/12 hover:bg-black/5'
+                        }`}
+                        style={
+                          selectedCategoryFilter === 'general'
+                            ? { backgroundColor: primaryColor, color: primaryOnDark }
+                            : { backgroundColor: surfaceBg }
+                        }
+                      >
+                        General
+                      </button>
+                    )}
+                  </div>
+
+                  <label className="relative flex min-w-52 items-center">
+                    <MagnifyingGlass size={14} className="pointer-events-none absolute left-3 opacity-55" aria-hidden="true" />
+                    <input
+                      type="search"
+                      aria-label="Find collections"
+                      value={collectionSearch}
+                      onChange={(e) => setCollectionSearch(e.target.value)}
+                      placeholder="Find a collection…"
+                      className="h-9 w-full rounded-full border border-black/15 pl-8 pr-3 text-xs outline-none focus:border-black/40"
+                      style={{ backgroundColor: surfaceBg }}
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {filteredCollections.length > 0 ? (
               <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-                {collections.map((collection) => {
+                {filteredCollections.map((collection) => {
                   const hasForm = collection.has_form ?? false
                   const fieldCount = collection.form_field_count ?? 0
                   const ctaLabel = collectionActionLabel(collection)
@@ -401,6 +616,21 @@ export function SiteRenderer({
                         </div>
 
                         <div className="mt-3.5 flex flex-wrap gap-1.5">
+                          {collection.in_my_category && (
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                              style={{ backgroundColor: primaryColor, color: primaryOnDark }}
+                            >
+                              <Star size={10} weight="fill" aria-hidden="true" />
+                              Your category
+                            </span>
+                          )}
+                          {collection.category_name && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold text-sky-900 ring-1 ring-inset ring-sky-200/80">
+                              <Tag size={10} aria-hidden="true" />
+                              {collection.category_name}
+                            </span>
+                          )}
                           <span
                             className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                               hasForm
@@ -467,6 +697,27 @@ export function SiteRenderer({
                     </Link>
                   )
                 })}
+              </div>
+            ) : collections.length > 0 ? (
+              <div
+                className="rounded-2xl border border-dashed border-black/15 px-6 py-12 text-center"
+                style={{ backgroundColor: surfaceBg }}
+              >
+                <p className="text-base font-semibold">No matching collections</p>
+                <p className="mt-1.5 text-sm opacity-65">
+                  Try another category or clear your search to see all {collections.length} public collections.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedCategoryFilter('all')
+                    setCollectionSearch('')
+                  }}
+                  className={`mt-4 inline-flex h-9 items-center px-4 text-xs font-semibold ${btnRadius}`}
+                  style={{ backgroundColor: primaryColor, color: primaryOnDark }}
+                >
+                  Show all collections
+                </button>
               </div>
             ) : (
               <div

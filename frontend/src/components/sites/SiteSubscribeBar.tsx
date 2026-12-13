@@ -1,24 +1,36 @@
 import { useCallback, useContext, useEffect, useState } from 'react'
-import { Bell, BellSlash, CheckCircle, WhatsappLogo } from '@phosphor-icons/react'
+import { Bell, BellSlash, CheckCircle, Tag, WhatsappLogo } from '@phosphor-icons/react'
+import { loadSession } from '../../auth/auth.storage'
 import { AuthContext } from '../../auth/useAuth'
 import {
   getSiteSubscriptionStatus,
   subscribeToSite,
   unsubscribeFromSite,
+  type PublicSiteCategory,
 } from '../../services/sites'
 
 interface SiteSubscribeBarProps {
   siteSlug: string
   siteName: string
+  categories?: PublicSiteCategory[]
+  onSubscriptionChanged?: () => void
 }
 
-export function SiteSubscribeBar({ siteSlug, siteName }: SiteSubscribeBarProps) {
+export function SiteSubscribeBar({
+  siteSlug,
+  siteName,
+  categories: initialCategories = [],
+  onSubscriptionChanged,
+}: SiteSubscribeBarProps) {
   const auth = useContext(AuthContext)
-  const authStatus = auth?.status ?? 'guest'
-  const isSignedIn = authStatus === 'authenticated'
+  const isSignedIn =
+    auth ? auth.status === 'authenticated' : Boolean(loadSession()?.token)
 
   const [subscribed, setSubscribed] = useState(false)
   const [subscriberCount, setSubscriberCount] = useState<number | null>(null)
+  const [categories, setCategories] = useState<PublicSiteCategory[]>(initialCategories)
+  const [selectedCategoryIds, setSelectedCategoryIds] = useState<string[]>([])
+  const [savedCategoryIds, setSavedCategoryIds] = useState<string[]>([])
   const [guestFormOpen, setGuestFormOpen] = useState(false)
   const [phoneInput, setPhoneInput] = useState('')
   const [emailInput, setEmailInput] = useState('')
@@ -27,11 +39,21 @@ export function SiteSubscribeBar({ siteSlug, siteName }: SiteSubscribeBarProps) 
   const [feedback, setFeedback] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  useEffect(() => {
+    if (initialCategories.length > 0) {
+      setCategories(initialCategories)
+    }
+  }, [initialCategories])
+
   const loadStatus = useCallback(async () => {
     try {
       const res = await getSiteSubscriptionStatus(siteSlug)
       setSubscribed(res.subscribed)
       setSubscriberCount(res.subscriber_count)
+      if (res.categories) setCategories(res.categories)
+      const ids = res.category_ids ?? []
+      setSelectedCategoryIds(ids)
+      setSavedCategoryIds(ids)
     } catch {
       // Non-fatal on public page
     }
@@ -41,24 +63,62 @@ export function SiteSubscribeBar({ siteSlug, siteName }: SiteSubscribeBarProps) 
     void loadStatus()
   }, [loadStatus, isSignedIn])
 
-  async function handleSignedInToggle() {
+  function toggleCategory(catId: string) {
+    setSelectedCategoryIds((curr) =>
+      curr.includes(catId) ? curr.filter((id) => id !== catId) : [...curr, catId],
+    )
+  }
+
+  const categoriesDirty =
+    subscribed &&
+    (selectedCategoryIds.length !== savedCategoryIds.length ||
+      selectedCategoryIds.some((id) => !savedCategoryIds.includes(id)))
+
+  function selectedCategoryNames(ids: string[]): string {
+    if (ids.length === 0) return 'all categories'
+    const names = categories
+      .filter((c) => ids.includes(c.id))
+      .map((c) => c.name)
+    return names.length > 0 ? names.join(', ') : 'selected categories'
+  }
+
+  async function handleSignedInSubscribeOrSave() {
     setBusy(true)
     setError(null)
     setFeedback(null)
     try {
-      if (subscribed) {
-        const res = await unsubscribeFromSite(siteSlug)
-        setSubscribed(false)
-        setSubscriberCount(res.subscriber_count)
-        setFeedback(`Unsubscribed from ${siteName} collection alerts.`)
-      } else {
-        const res = await subscribeToSite(siteSlug)
-        setSubscribed(true)
-        setSubscriberCount(res.subscriber_count)
-        setFeedback(`Subscribed via ${res.channel}. You’ll be notified when ${siteName} publishes new collections.`)
-      }
+      const res = await subscribeToSite(siteSlug, {
+        category_ids: selectedCategoryIds,
+      })
+      const saved = res.category_ids ?? []
+      setSubscribed(true)
+      setSubscriberCount(res.subscriber_count)
+      setSavedCategoryIds(saved)
+      setSelectedCategoryIds(saved)
+      setFeedback(
+        `Subscribed via ${res.channel} (${selectedCategoryNames(saved)}). Matching collections appear first on this site.`,
+      )
+      onSubscriptionChanged?.()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update subscription.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleSignedInUnsubscribe() {
+    setBusy(true)
+    setError(null)
+    setFeedback(null)
+    try {
+      const res = await unsubscribeFromSite(siteSlug)
+      setSubscribed(false)
+      setSubscriberCount(res.subscriber_count)
+      setSavedCategoryIds([])
+      setFeedback(`Unsubscribed from ${siteName} collection alerts.`)
+      onSubscriptionChanged?.()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not unsubscribe.')
     } finally {
       setBusy(false)
     }
@@ -70,18 +130,26 @@ export function SiteSubscribeBar({ siteSlug, siteName }: SiteSubscribeBarProps) 
     setError(null)
     setFeedback(null)
     try {
-      const payload: { phone_e164?: string; email?: string; channel?: 'whatsapp' | 'email' | 'both' } = {
+      const payload: {
+        phone_e164?: string
+        email?: string
+        channel?: 'whatsapp' | 'email' | 'both'
+        category_ids?: string[]
+      } = {
         channel,
+        category_ids: selectedCategoryIds,
       }
       if (phoneInput.trim()) payload.phone_e164 = phoneInput.trim()
       if (emailInput.trim()) payload.email = emailInput.trim()
       const res = await subscribeToSite(siteSlug, payload)
       setSubscribed(true)
       setSubscriberCount(res.subscriber_count)
+      setSavedCategoryIds(res.category_ids ?? [])
       setGuestFormOpen(false)
       setFeedback(
-        `Subscribed to ${siteName} via ${res.channel}. You’ll get notified as soon as a new collection goes live.`,
+        `Subscribed to ${siteName} (${selectedCategoryNames(res.category_ids ?? [])}) via ${res.channel}.`,
       )
+      onSubscriptionChanged?.()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not subscribe.')
     } finally {
@@ -108,36 +176,35 @@ export function SiteSubscribeBar({ siteSlug, siteName }: SiteSubscribeBarProps) 
               )}
             </div>
             <p className="mt-1 text-xs text-neutral-600 sm:text-sm">
-              Receive instant WhatsApp (default) or email alerts whenever a new payment collection is published — or message Veil on WhatsApp with{' '}
-              <code className="rounded bg-neutral-100 px-1.5 py-0.5 font-mono text-[11px] text-neutral-800">
-                subscribe {siteSlug}
-              </code>
-              .
+              Choose your category below to receive instant WhatsApp (default) or email alerts — signed-in subscribers also see their category’s collections first.
             </p>
           </div>
 
-          <div className="shrink-0">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             {isSignedIn ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleSignedInToggle()}
-                className={`inline-flex h-10 items-center gap-2 rounded-lg px-4 text-sm font-medium transition-colors disabled:opacity-60 ${
-                  subscribed
-                    ? 'border border-neutral-300 bg-white text-neutral-800 hover:bg-neutral-50'
-                    : 'bg-neutral-900 text-white hover:bg-neutral-800'
-                }`}
-              >
-                {subscribed ? (
-                  <>
-                    <BellSlash size={16} /> Unsubscribe
-                  </>
-                ) : (
-                  <>
-                    <Bell size={16} weight="fill" /> Subscribe
-                  </>
+              <>
+                {(!subscribed || categoriesDirty) && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleSignedInSubscribeOrSave()}
+                    className="inline-flex h-10 items-center gap-2 rounded-lg bg-neutral-900 px-4 text-sm font-medium text-white transition-colors hover:bg-neutral-800 disabled:opacity-60"
+                  >
+                    <Bell size={16} weight="fill" />
+                    {subscribed ? 'Save categories' : 'Subscribe'}
+                  </button>
                 )}
-              </button>
+                {subscribed && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleSignedInUnsubscribe()}
+                    className="inline-flex h-10 items-center gap-2 rounded-lg border border-neutral-300 bg-white px-4 text-sm font-medium text-neutral-800 transition-colors hover:bg-neutral-50 disabled:opacity-60"
+                  >
+                    <BellSlash size={16} /> Unsubscribe
+                  </button>
+                )}
+              </>
             ) : (
               <button
                 type="button"
@@ -153,6 +220,50 @@ export function SiteSubscribeBar({ siteSlug, siteName }: SiteSubscribeBarProps) 
             )}
           </div>
         </div>
+
+        {/* Category selector pills */}
+        {categories.length > 0 && (
+          <div className="mt-4 border-t border-neutral-100 pt-3.5">
+            <p className="flex items-center gap-1.5 text-xs font-medium text-neutral-600">
+              <Tag size={13} />
+              Notify me for categories:
+              <span className="font-normal text-neutral-500">
+                (leave unselected for all categories)
+              </span>
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Subscription categories">
+              <button
+                type="button"
+                onClick={() => setSelectedCategoryIds([])}
+                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                  selectedCategoryIds.length === 0
+                    ? 'bg-neutral-900 text-white'
+                    : 'border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50'
+                }`}
+              >
+                All categories
+              </button>
+              {categories.map((cat) => {
+                const active = selectedCategoryIds.includes(cat.id)
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => toggleCategory(cat.id)}
+                    className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                      active
+                        ? 'bg-neutral-900 text-white'
+                        : 'border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50'
+                    }`}
+                  >
+                    {cat.name}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
 
         {!isSignedIn && guestFormOpen && (
           <form
