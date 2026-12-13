@@ -411,7 +411,7 @@ export default function SiteEditor() {
                 {site.status === 'published' ? 'Live' : 'Draft'}
               </span>
             </div>
-            <p className="truncate text-[11px] text-foreground/45">veil.xyz/{site.slug}</p>
+            <p className="truncate text-[11px] text-foreground/45">yourveil.xyz/{site.slug}</p>
           </div>
         </div>
 
@@ -1066,7 +1066,7 @@ export default function SiteEditor() {
                 <span className="size-2.5 rounded-full bg-neutral-300" />
               </div>
               <span className="truncate rounded-full bg-white px-3 py-0.5 font-mono text-[11px] text-neutral-600 shadow-2xs">
-                veil.xyz/{site.slug}
+                yourveil.xyz/{site.slug}
               </span>
               <span className="text-[10px] font-medium uppercase tracking-wider text-neutral-400">
                 {viewport}

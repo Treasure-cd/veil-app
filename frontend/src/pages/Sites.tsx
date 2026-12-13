@@ -79,7 +79,7 @@ export default function Sites() {
       <header>
         <h1 className="text-3xl font-semibold tracking-tight text-primary">Your sites</h1>
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-foreground/60">
-          Create a page that feels like yours. Choose its style, then share it at veil.xyz.
+          Create a page that feels like yours. Choose its style, then share it at yourveil.xyz.
         </p>
         {notice && <p role="status" className="mt-3 text-sm text-emerald-700 dark:text-emerald-300">{notice}</p>}
       </header>
@@ -160,7 +160,7 @@ export default function Sites() {
           <label className="block text-sm font-medium">
             Site address
             <div className="mt-2 flex h-11 items-center rounded-sm border border-primary/15 bg-background px-3 text-sm focus-within:border-primary">
-              <span className="shrink-0 text-foreground/40">veil.xyz/</span>
+              <span className="shrink-0 text-foreground/40">yourveil.xyz/</span>
               <input
                 required
                 maxLength={120}
@@ -182,7 +182,7 @@ export default function Sites() {
 
         {slug && (
           <p className="mt-3 text-xs text-foreground/45">
-            Your page will be at <span className="font-medium text-foreground/70">veil.xyz/{slug}</span>
+            Your page will be at <span className="font-medium text-foreground/70">yourveil.xyz/{slug}</span>
           </p>
         )}
         {error && <p role="alert" className="mt-4 text-sm text-red-700 dark:text-red-300">{error}</p>}
@@ -228,7 +228,7 @@ export default function Sites() {
                     )}
                     <div className="min-w-0">
                       <h3 className="truncate font-semibold text-primary">{site.name}</h3>
-                      <p className="mt-1 truncate text-sm text-foreground/55">veil.xyz/{site.slug}</p>
+                      <p className="mt-1 truncate text-sm text-foreground/55">yourveil.xyz/{site.slug}</p>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
