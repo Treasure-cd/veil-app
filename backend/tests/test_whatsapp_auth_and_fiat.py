@@ -34,6 +34,18 @@ from main import app
 APP_SECRET = "test-meta-app-secret"
 
 
+def _sent_text(call) -> str:
+    """Return the outbound text, whether sent as a text body or an interactive payload."""
+    kwargs = call.kwargs
+    body = kwargs.get("body")
+    if body:
+        return str(body)
+    message = kwargs.get("message") or {}
+    interactive = message.get("interactive") if isinstance(message, dict) else None
+    return str(((interactive or {}).get("body") or {}).get("text") or "")
+
+
+
 class WhatsAppAuthAndFiatTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         _graph_phone_cache.clear()
@@ -117,11 +129,11 @@ class WhatsAppAuthAndFiatTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(settings, "WHATSAPP_APP_SECRET", APP_SECRET),
-            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock()) as send_reply,
+            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock(return_value="wamid.test")) as send_reply,
         ):
             webhook_res = self._post_whatsapp_webhook("2348011112222", f"login {code}", "wamid-auth-1")
         self.assertEqual(webhook_res.status_code, 200)
-        self.assertIn("You're signed in to Veil", send_reply.await_args.kwargs["body"])
+        self.assertIn("You're signed in to Veil", _sent_text(send_reply.await_args))
 
         verified = self.client.get(f"/v1/auth/whatsapp/poll/{challenge_token}")
         self.assertEqual(verified.status_code, 200, verified.text)
@@ -151,7 +163,7 @@ class WhatsAppAuthAndFiatTests(unittest.IsolatedAsyncioTestCase):
             start2 = self.client.post("/v1/auth/whatsapp/challenge").json()
         with (
             patch.object(settings, "WHATSAPP_APP_SECRET", APP_SECRET),
-            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock()),
+            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock(return_value="wamid.test")),
         ):
             self._post_whatsapp_webhook("2348011112222", f"login {start2['code']}", "wamid-auth-2")
         verified2 = self.client.get(f"/v1/auth/whatsapp/poll/{start2['challengeToken']}").json()
@@ -171,7 +183,7 @@ class WhatsAppAuthAndFiatTests(unittest.IsolatedAsyncioTestCase):
             challenge = self.client.post("/v1/auth/whatsapp/challenge").json()
         with (
             patch.object(settings, "WHATSAPP_APP_SECRET", APP_SECRET),
-            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock()),
+            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock(return_value="wamid.test")),
         ):
             self._post_whatsapp_webhook("2348022223333", f"login {challenge['code']}", "wamid-auth-wallet")
 
@@ -196,10 +208,10 @@ class WhatsAppAuthAndFiatTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(settings, "WHATSAPP_APP_SECRET", APP_SECRET),
-            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock()) as send_reply,
+            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock(return_value="wamid.test")) as send_reply,
         ):
             self._post_whatsapp_webhook("2348033334444", "login EXP123", "wamid-auth-exp")
-        self.assertIn("expired", send_reply.await_args.kwargs["body"].lower())
+        self.assertIn("expired", _sent_text(send_reply.await_args).lower())
 
     async def test_whatsapp_only_merchant_bot_link_requires_bank_and_routes_to_fiat(self) -> None:
         async with self.session_factory() as db:
@@ -214,11 +226,11 @@ class WhatsAppAuthAndFiatTests(unittest.IsolatedAsyncioTestCase):
         # Before linking a bank account, bot prompts them to add one.
         with (
             patch.object(settings, "WHATSAPP_APP_SECRET", APP_SECRET),
-            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock()) as send_reply,
+            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock(return_value="wamid.test")) as send_reply,
         ):
             res_no_bank = self._post_whatsapp_webhook("2348044445555", "5000 for rice", "wamid-wa-no-bank")
         self.assertEqual(res_no_bank.status_code, 200)
-        self.assertIn("bank account", send_reply.await_args.kwargs["body"].lower())
+        self.assertIn("bank account", _sent_text(send_reply.await_args).lower())
 
         # Once a bank account is linked, bot creates a fiat-settled intent routed to Paj address.
         bank_solana_address = str(Pubkey.new_unique())
@@ -239,7 +251,7 @@ class WhatsAppAuthAndFiatTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(settings, "WHATSAPP_APP_SECRET", APP_SECRET),
-            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock()) as send_reply2,
+            patch("app.routers.whatsapp._send_whatsapp", new=AsyncMock(return_value="wamid.test")) as send_reply2,
             patch(
                 "app.services.payment_intents.get_rates",
                 new=AsyncMock(return_value={"usdc": Decimal("1600"), "sol": Decimal("240000")}),
@@ -248,7 +260,7 @@ class WhatsAppAuthAndFiatTests(unittest.IsolatedAsyncioTestCase):
             res_with_bank = self._post_whatsapp_webhook("2348044445555", "5000 for rice", "wamid-wa-with-bank")
 
         self.assertEqual(res_with_bank.status_code, 200)
-        self.assertIn("settles to NGN", send_reply2.await_args.kwargs["body"])
+        self.assertIn("settles to NGN", _sent_text(send_reply2.await_args))
         async with self.session_factory() as db:
             intent = (await db.execute(select(PaymentIntent).where(PaymentIntent.user_id == wa_user_id))).scalars().first()
         self.assertIsNotNone(intent)
