@@ -1,11 +1,32 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { ArrowClockwise, Receipt } from '@phosphor-icons/react'
-import { PoweredByVeilFooter } from '../components/sites/PoweredByVeilFooter'
 import { SiteRenderer } from '../components/sites/studio/SiteRenderer'
 import { SiteSubscribeBar } from '../components/sites/SiteSubscribeBar'
 import { ApiError } from '../services/api'
 import { getPublicSite, type PublicSite } from '../services/sites'
+
+function VeilFooter() {
+  return (
+    <footer className="border-t border-black/10 bg-white px-4 py-6 text-center" aria-label="Veil attribution">
+      <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-neutral-500">
+        <a
+          href="https://veil.xyz"
+          className="font-medium text-neutral-600 transition-colors hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
+        >
+          Powered by Veil
+        </a>
+        <span aria-hidden="true" className="text-neutral-300">·</span>
+        <Link
+          to="/my-collections"
+          className="font-medium text-neutral-600 transition-colors hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
+        >
+          Track payments &amp; receipts
+        </Link>
+      </div>
+    </footer>
+  )
+}
 
 export default function PublicSitePage() {
   const { slug = '' } = useParams()
@@ -70,7 +91,7 @@ export default function PublicSitePage() {
           </div>
           <span className="sr-only">Loading public site…</span>
         </main>
-        <PoweredByVeilFooter />
+        <VeilFooter />
       </div>
     )
   }
@@ -91,7 +112,7 @@ export default function PublicSitePage() {
                 <ArrowClockwise size={16} /> Try again
               </button>
               <a
-                href="https://yourveil.xyz"
+                href="https://veil.xyz"
                 className="inline-flex h-10 items-center rounded-md border border-neutral-300 px-4 text-sm font-medium text-neutral-800 transition-colors hover:bg-neutral-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
               >
                 Go to Veil
@@ -99,7 +120,7 @@ export default function PublicSitePage() {
             </div>
           </div>
         </main>
-        <PoweredByVeilFooter />
+        <VeilFooter />
       </div>
     )
   }
@@ -121,7 +142,7 @@ export default function PublicSitePage() {
                 <Receipt size={16} /> View my receipts
               </Link>
               <a
-                href="https://yourveil.xyz"
+                href="https://veil.xyz"
                 className="inline-flex h-10 items-center rounded-md border border-neutral-300 px-4 text-sm font-medium text-neutral-800 transition-colors hover:bg-neutral-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
               >
                 Learn about Veil
@@ -129,7 +150,7 @@ export default function PublicSitePage() {
             </div>
           </div>
         </main>
-        <PoweredByVeilFooter />
+        <VeilFooter />
       </div>
     )
   }
