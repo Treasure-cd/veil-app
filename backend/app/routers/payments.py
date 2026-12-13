@@ -316,14 +316,17 @@ async def _mark_pending_fiat_checkout_superseded(
 async def _on_collection_intent_confirmed(db: AsyncSession, intent: PaymentIntent) -> None:
     if intent.site_collection_id is None or intent.status not in {"funded", "claimed"}:
         return
+    from app.services.notifications import notify_payer_collection_receipt
     from app.services.receipts import issue_receipt_for_paid_intent
     from app.services.whatsapp_collections import notify_site_admins_collection_paid
 
+    receipt = None
     try:
-        await issue_receipt_for_paid_intent(db, intent)
+        receipt = await issue_receipt_for_paid_intent(db, intent)
     except Exception:
         logger.exception("Failed issuing collection receipt for intent %s", intent.id)
     await notify_site_admins_collection_paid(db, intent)
+    await notify_payer_collection_receipt(db, intent=intent, receipt=receipt)
 
 
 async def mark_intent_funded_from_paj(

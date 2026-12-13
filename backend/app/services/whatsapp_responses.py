@@ -2,10 +2,22 @@
 
 from typing import Any
 
+
+class WhatsAppReply(str):
+    """String reply that can also carry a Meta interactive payload without breaking str callers."""
+
+    interactive: dict[str, Any] | None
+
+    def __new__(cls, text: str, interactive: dict[str, Any] | None = None):
+        obj = super().__new__(cls, text)
+        obj.interactive = interactive
+        return obj
+
+
 HOME_TEXT = "What would you like to do?"
 HOME_BUTTONS = [
     ("create_payment", "Create payment"),
-    ("recent_payments", "Recent payments"),
+    ("browse_sites", "Browse sites"),
     ("daily_summary", "Today’s summary"),
 ]
 
@@ -24,7 +36,7 @@ def home_message(*, name: str | None = None) -> tuple[str, dict[str, Any]]:
                     for key, label in HOME_BUTTONS
                 ]
             },
-            "footer": {"text": "Veil · Payments made simple"},
+            "footer": {"text": "Veil · Reply `receipts`, `sites`, `recent`, or `notify`"},
         },
     }
     return text, payload
@@ -68,4 +80,8 @@ def button_to_command(button_id: str) -> str | None:
         "cancel": "cancel",
         "change_payment": "change",
         "confirm_payment": "confirm",
+        "browse_sites": "sites",
+        "my_receipts": "receipts",
+        "my_subscriptions": "subscriptions",
+        "notify_settings": "notify",
     }.get(button_id)

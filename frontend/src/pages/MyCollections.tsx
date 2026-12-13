@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router'
-import { DownloadSimple, Eye, Receipt, ShieldCheck, X } from '@phosphor-icons/react'
+import { Bell, BellSlash, DownloadSimple, Eye, Receipt, ShieldCheck, X } from '@phosphor-icons/react'
 import { useAuth } from '../auth/useAuth'
 import { Button } from '../components/ui/Button'
+import {
+  listMySiteSubscriptions,
+  unsubscribeFromSite,
+  type MySiteSubscription,
+} from '../services/sites'
 import {
   downloadMyReceiptPdf,
   getMyReceiptDetail,
@@ -32,6 +37,8 @@ function statusPillClass(item: PayerCollectionHistoryItem) {
 export default function MyCollections() {
   const { user, status, openAuthModal } = useAuth()
   const [items, setItems] = useState<PayerCollectionHistoryItem[]>([])
+  const [subscriptions, setSubscriptions] = useState<MySiteSubscription[]>([])
+  const [unsubscribingSlug, setUnsubscribingSlug] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [activeReceipt, setActiveReceipt] = useState<ReceiptSummary | null>(null)
@@ -42,8 +49,12 @@ export default function MyCollections() {
     setLoading(true)
     setError(null)
     try {
-      const res = await listMyCollectionHistory()
+      const [res, subs] = await Promise.all([
+        listMyCollectionHistory(),
+        listMySiteSubscriptions().catch(() => [] as MySiteSubscription[]),
+      ])
       setItems(res.items)
+      setSubscriptions(subs)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load your collection history.')
     } finally {
@@ -74,6 +85,19 @@ export default function MyCollections() {
       setError(err instanceof Error ? err.message : 'Could not download receipt PDF.')
     } finally {
       setDownloadingId(null)
+    }
+  }
+
+  async function handleUnsubscribe(siteSlug: string) {
+    setUnsubscribingSlug(siteSlug)
+    setError(null)
+    try {
+      await unsubscribeFromSite(siteSlug)
+      setSubscriptions((prev) => prev.filter((s) => s.site_slug !== siteSlug))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not unsubscribe from site.')
+    } finally {
+      setUnsubscribingSlug(null)
     }
   }
 
@@ -203,6 +227,54 @@ export default function MyCollections() {
           ))}
         </ul>
       )}
+
+      <section aria-labelledby="subscribed-sites-title" className="rounded-panel border border-primary/10 bg-surface p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Bell size={18} weight="duotone" className="text-primary" />
+            <h2 id="subscribed-sites-title" className="text-base font-semibold text-primary">
+              Subscribed sites
+            </h2>
+          </div>
+          <Link to="/settings" className="text-xs font-medium text-primary hover:underline">
+            Notification settings
+          </Link>
+        </div>
+        {subscriptions.length === 0 ? (
+          <p className="mt-2 text-sm text-foreground/55">
+            You are not subscribed to any sites yet. Visit any Veil site or message Veil on WhatsApp with{' '}
+            <code className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-xs text-primary">sites</code>{' '}
+            to subscribe for new collection alerts.
+          </p>
+        ) : (
+          <ul className="mt-4 divide-y divide-primary/10">
+            {subscriptions.map((sub) => (
+              <li key={sub.id} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                <div className="min-w-0">
+                  <Link
+                    to={`/${sub.site_slug}`}
+                    className="font-medium text-primary hover:underline"
+                  >
+                    {sub.site_name}
+                  </Link>
+                  <p className="text-xs text-foreground/55">
+                    /{sub.site_slug} · Alerts via {sub.channel}
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={unsubscribingSlug === sub.site_slug}
+                  leftIcon={<BellSlash size={14} />}
+                  onClick={() => void handleUnsubscribe(sub.site_slug)}
+                >
+                  Unsubscribe
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       {activeReceipt && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">

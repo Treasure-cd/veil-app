@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router'
 import { ArrowClockwise, Receipt } from '@phosphor-icons/react'
 import { PoweredByVeilFooter } from '../components/sites/PoweredByVeilFooter'
 import { SiteRenderer } from '../components/sites/studio/SiteRenderer'
+import { SiteSubscribeBar } from '../components/sites/SiteSubscribeBar'
 import { ApiError } from '../services/api'
 import { getPublicSite, type PublicSite } from '../services/sites'
 
@@ -144,7 +145,8 @@ export default function PublicSitePage() {
           publishedAt={site.published_at}
         />
       </div>
-      <PoweredByVeilFooter surfaceBg={site.data?.root?.props?.surfaceColor} />
+      <SiteSubscribeBar siteSlug={site.slug} siteName={site.name} />
+      <VeilFooter />
     </div>
   )
 }

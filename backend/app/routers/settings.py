@@ -9,9 +9,13 @@ from sqlmodel import select
 
 from app.models.payment import SettlementTarget
 from app.models.user import User, utc_now
+from app.models.whatsapp import WhatsAppLink
 from app.routers.dependencies import get_current_user
+from app.services.email_client import is_email_configured
+from app.services.notifications import effective_notification_channel
 from app.services.payment import FossaPayError, FossaPayService
 from app.services.settlement_accounting import provision_fossapay_wallet_for_entity
+from app.services.whatsapp_linking import mask_phone
 from core.session import get_session
 
 router = APIRouter(prefix="/settings", tags=["settings"])
@@ -281,3 +285,56 @@ async def read_user_fossapay_wallet_balance(current_user: User = Depends(get_cur
         "currency": wallet_data.get("currency") or "NGN",
         "as_of": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     }
+
+
+class NotificationSettingsResponse(BaseModel):
+    notification_channel: Literal["whatsapp", "email", "both"]
+    has_whatsapp_linked: bool
+    whatsapp_phone_masked: Optional[str] = None
+    has_email: bool
+    email: Optional[str] = None
+    email_delivery_configured: bool
+
+
+class NotificationSettingsUpdate(BaseModel):
+    notification_channel: Literal["whatsapp", "email", "both"]
+
+
+async def _notification_settings_response(
+    db: AsyncSession, user: User
+) -> NotificationSettingsResponse:
+    link = (
+        await db.execute(
+            select(WhatsAppLink).where(WhatsAppLink.merchant_id == user.id)
+        )
+    ).scalars().first()
+    return NotificationSettingsResponse(
+        notification_channel=effective_notification_channel(user),  # type: ignore[arg-type]
+        has_whatsapp_linked=link is not None,
+        whatsapp_phone_masked=mask_phone(link.phone_e164) if link else None,
+        has_email=bool(user.email),
+        email=user.email,
+        email_delivery_configured=is_email_configured(),
+    )
+
+
+@router.get("/notifications", response_model=NotificationSettingsResponse)
+async def get_notification_settings(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+):
+    return await _notification_settings_response(db, current_user)
+
+
+@router.patch("/notifications", response_model=NotificationSettingsResponse)
+async def update_notification_settings(
+    payload: NotificationSettingsUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+):
+    current_user.notification_channel = payload.notification_channel
+    current_user.updated_at = utc_now()
+    db.add(current_user)
+    await db.commit()
+    await db.refresh(current_user)
+    return await _notification_settings_response(db, current_user)

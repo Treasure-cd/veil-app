@@ -216,3 +216,25 @@ class ProviderApiLog(SQLModel, table=True):
     fiat_payment_id: Optional[UUID] = Field(default=None, index=True)
     bank_account_id: Optional[UUID] = Field(default=None, index=True)
     created_at: datetime = Field(default_factory=utc_now, index=True)
+
+
+class AdminBroadcast(SQLModel, table=True):
+    """Audit and delivery summary for platform admin custom message blasts."""
+
+    __tablename__ = "admin_broadcasts"
+
+    id: UUID = Field(primary_key=True, default_factory=uuid4)
+    admin_user_id: UUID = Field(foreign_key="admin_users.id", index=True)
+    admin_email: Optional[str] = Field(default=None, max_length=255)
+    audience_type: str = Field(index=True, max_length=32)  # "all" | "selected" | "single" | "site_subscribers"
+    channel_mode: str = Field(default="user_preference", max_length=24)  # "user_preference" | "whatsapp" | "email" | "both"
+    subject: Optional[str] = Field(default=None, max_length=160)
+    body: str = Field(sa_column=Column(Text, nullable=False))
+    target_user_ids_json: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    target_site_id: Optional[UUID] = Field(default=None, foreign_key="sites.id", index=True)
+    total_recipients: int = Field(default=0)
+    whatsapp_sent: int = Field(default=0)
+    email_sent: int = Field(default=0)
+    failed_count: int = Field(default=0)
+    status: str = Field(default="sent", index=True, max_length=24)
+    created_at: datetime = Field(default_factory=utc_now, index=True)

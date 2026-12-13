@@ -841,3 +841,64 @@ export const adminSettleMerchantPending = (userId: string, note?: string) =>
       body: JSON.stringify(note ? { note } : {}),
     },
   )
+
+// --- Custom Message Broadcasts ---
+export type AdminBroadcastAudience = 'all' | 'selected' | 'single' | 'site_subscribers'
+export type AdminBroadcastChannelMode = 'user_preference' | 'whatsapp' | 'email' | 'both'
+
+export interface AdminBroadcastPreview {
+  audienceType: AdminBroadcastAudience
+  channelMode: AdminBroadcastChannelMode
+  totalRecipients: number
+  whatsappTargets: number
+  emailTargets: number
+  unreachableCount: number
+  whatsappConfigured: boolean
+  emailConfigured: boolean
+  siteName: string | null
+}
+
+export interface AdminBroadcastItem {
+  id: string
+  adminUserId: string
+  adminEmail: string | null
+  audienceType: AdminBroadcastAudience
+  channelMode: AdminBroadcastChannelMode
+  subject: string | null
+  body: string
+  targetSiteId: string | null
+  targetUserIds: string[]
+  totalRecipients: number
+  whatsappSent: number
+  emailSent: number
+  failedCount: number
+  status: string
+  createdAt: string | null
+}
+
+export const previewAdminBroadcast = (payload: {
+  audience_type: AdminBroadcastAudience
+  channel_mode: AdminBroadcastChannelMode
+  user_ids?: string[]
+  site_id?: string | null
+}) =>
+  adminApi<AdminBroadcastPreview>('/v1/admin/broadcasts/preview', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+
+export const sendAdminBroadcast = (payload: {
+  audience_type: AdminBroadcastAudience
+  channel_mode: AdminBroadcastChannelMode
+  subject?: string | null
+  body: string
+  user_ids?: string[]
+  site_id?: string | null
+}) =>
+  adminApi<AdminBroadcastItem>('/v1/admin/broadcasts', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+
+export const listAdminBroadcasts = (limit = 50) =>
+  adminApi<{ total: number; items: AdminBroadcastItem[] }>(`/v1/admin/broadcasts?limit=${limit}`)

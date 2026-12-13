@@ -261,3 +261,24 @@ class SiteAuditEvent(SQLModel, table=True):
         ),
     )
     created_at: datetime = Field(default_factory=utc_now, index=True)
+
+
+class SiteSubscription(SQLModel, table=True):
+    """Opt-in subscription to receive alerts when a Site publishes new collections."""
+
+    __tablename__ = "site_subscriptions"
+    __table_args__ = (
+        UniqueConstraint("site_id", "user_id", name="uq_site_subscriptions_site_user"),
+        UniqueConstraint("site_id", "phone_e164", name="uq_site_subscriptions_site_phone"),
+        UniqueConstraint("site_id", "email", name="uq_site_subscriptions_site_email"),
+    )
+
+    id: UUID = Field(primary_key=True, default_factory=uuid4)
+    site_id: UUID = Field(foreign_key="sites.id", index=True)
+    user_id: UUID | None = Field(default=None, foreign_key="user.id", index=True)
+    phone_e164: str | None = Field(default=None, max_length=32, index=True)
+    email: str | None = Field(default=None, max_length=255, index=True)
+    channel: str = Field(default="whatsapp", max_length=16)
+    is_active: bool = Field(default=True, index=True)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
