@@ -488,7 +488,7 @@ export default function PublicCollectionPage() {
               <form onSubmit={(event) => void handleSubmit(event)} className="mt-6 space-y-4">
                 {!hasForm ? (
                   <div className="rounded-lg border border-emerald-200/80 bg-emerald-50/70 px-4 py-3 text-xs leading-relaxed text-emerald-950">
-                    <p className="font-semibold">Quick checkout — no form required</p>
+                    <p className="font-semibold">Quick checkout: no form required</p>
                     <p className="mt-0.5 text-emerald-900/85">
                       Continue below to generate a dedicated Naira bank transfer account or pay with a Solana wallet.
                     </p>
@@ -605,7 +605,7 @@ export default function PublicCollectionPage() {
               ) : (
                 <form onSubmit={(event) => void handleHistoricalSubmit(event)} className="space-y-4">
                   <label className="block text-sm font-medium">
-                    Upload teller / bank receipt (PNG, JPEG, WEBP, or PDF — max 2 MB) <span aria-hidden="true">*</span>
+                    Upload teller / bank receipt (PNG, JPEG, WEBP, or PDF; max 2 MB) <span aria-hidden="true">*</span>
                     <div className="mt-1.5 flex items-center gap-3 rounded-md border border-dashed border-neutral-300 bg-neutral-50 px-3 py-3">
                       <FileArrowUp size={20} className="shrink-0 text-neutral-500" aria-hidden="true" />
                       <input

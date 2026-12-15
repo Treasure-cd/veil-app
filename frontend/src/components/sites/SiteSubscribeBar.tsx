@@ -108,7 +108,7 @@ export function SiteSubscribeBar({ siteSlug, siteName }: SiteSubscribeBarProps) 
               )}
             </div>
             <p className="mt-1 text-xs text-neutral-600 sm:text-sm">
-              Receive instant WhatsApp (default) or email alerts whenever a new payment collection is published — or message Veil on WhatsApp with{' '}
+              Receive instant WhatsApp (default) or email alerts whenever a new payment collection is published. You can also message Veil on WhatsApp with{' '}
               <code className="rounded bg-neutral-100 px-1.5 py-0.5 font-mono text-[11px] text-neutral-800">
                 subscribe {siteSlug}
               </code>

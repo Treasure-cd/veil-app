@@ -111,7 +111,7 @@ export default function MyCollections() {
             To protect your form responses, contact details, and payment receipts, self-service history is visible only after signing in with your wallet or linked WhatsApp identity.
           </p>
           <p className="mt-2 text-xs text-foreground/50">
-            New collection payments do not require signing in—simply open any public collection link to pay.
+            New collection payments do not require signing in; simply open any public collection link to pay.
           </p>
           <div className="mt-5">
             <Button onClick={() => openAuthModal('whatsapp')}>Sign in to view history</Button>

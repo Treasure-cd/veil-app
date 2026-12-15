@@ -439,7 +439,7 @@ function Settings() {
             </p>
             <p className="mt-1 text-xs opacity-90">
               {setupSuccess.notified_whatsapp
-                ? 'We sent a confirmation on WhatsApp — you can return to your chat now.'
+                ? 'We sent a confirmation on WhatsApp. You can return to your chat now.'
                 : 'You can return to your WhatsApp chat now.'}
             </p>
           </div>

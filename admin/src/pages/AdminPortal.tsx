@@ -175,7 +175,7 @@ function DecisionRecordPanel({ record, token }: { record: AdminDecisionRecord; t
             {record.messageText}
           </p>
         ) : (
-          <p className="text-xs text-foreground/45">Not stored — hash only</p>
+          <p className="text-xs text-foreground/45">Not stored: hash only</p>
         )}
       </div>
 

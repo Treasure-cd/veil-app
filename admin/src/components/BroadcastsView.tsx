@@ -362,7 +362,7 @@ export function BroadcastsView({ adminRole }: { adminRole: AdminRole }) {
               <option value="">Choose a site…</option>
               {sites.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name} (/{s.slug}) — {s.status}
+                  {s.name} · /{s.slug} · {s.status}
                 </option>
               ))}
             </select>
@@ -398,7 +398,7 @@ export function BroadcastsView({ adminRole }: { adminRole: AdminRole }) {
             disabled={!canSend}
             maxLength={160}
             onChange={(e) => setSubject(e.target.value)}
-            placeholder="Subject / Heading (optional — used for email subject & bold WhatsApp header)"
+            placeholder="Subject or heading (optional)"
             className="h-10 w-full rounded-card border border-primary/15 bg-background px-3 text-sm outline-none focus:border-primary/40"
           />
           <div>

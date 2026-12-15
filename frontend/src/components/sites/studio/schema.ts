@@ -573,7 +573,7 @@ export const SECTION_CATALOG: SectionDefinition[] = [
       faq1Question: 'How do I get my receipt after payment?',
       faq1Answer: 'Veil issues an official numbered PDF receipt immediately after bank transfer confirmation.',
       faq2Question: 'Can I pay through WhatsApp?',
-      faq2Answer: 'Yes — copy the WhatsApp command from any collection page and send it to Veil on WhatsApp.',
+      faq2Answer: 'Yes. Copy the WhatsApp command from any collection page and send it to Veil on WhatsApp.',
       faq3Question: 'What if I paid before this site launched?',
       faq3Answer: 'Use the Historical Teller tab on eligible collections to upload your slip for executive review.',
       faq4Question: '',
