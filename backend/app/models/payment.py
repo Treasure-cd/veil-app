@@ -146,18 +146,6 @@ class FiatPayment(SQLModel, table=True):
     last_event_id: Optional[str] = Field(default=None)
     description: Optional[str] = Field(default=None, max_length=255)
     failure_reason: Optional[str] = Field(default=None)
-    settled_by_payout_id: Optional[UUID] = Field(
-        default=None,
-        sa_column=Column(
-            ForeignKey(
-                "fiat_payments.id",
-                name="fk_payment_intents_settled_by_payout_id",
-                use_alter=True,
-            ),
-            nullable=True,
-            index=True,
-        ),
-    )
 
     expires_at: Optional[datetime] = Field(
         default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
@@ -221,18 +209,6 @@ class PajOfframpOrder(SQLModel, table=True):
     tx_signature: Optional[str] = Field(default=None)
     narration: Optional[str] = Field(default=None, max_length=100)
     failure_reason: Optional[str] = Field(default=None)
-    settled_by_payout_id: Optional[UUID] = Field(
-        default=None,
-        sa_column=Column(
-            ForeignKey(
-                "fiat_payments.id",
-                name="fk_payment_intents_settled_by_payout_id",
-                use_alter=True,
-            ),
-            nullable=True,
-            index=True,
-        ),
-    )
     expires_at: Optional[datetime] = Field(
         default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
     )
