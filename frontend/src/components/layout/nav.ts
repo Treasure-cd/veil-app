@@ -1,4 +1,5 @@
-import { ArrowsLeftRight, GearSix, Globe, Receipt, SquaresFour, UsersThree, type Icon } from '@phosphor-icons/react'
+import { ArrowsLeftRight, GearSix, Globe, Receipt, SquaresFour, UsersThree, Vault, type Icon } from '@phosphor-icons/react'
+import { isOnChainTreasuryEnabled } from '../../modules/solana-contracts'
 
 export interface NavItem {
   to: string
@@ -13,5 +14,6 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/payments', label: 'Payments', icon: ArrowsLeftRight },
   { to: '/transactions', label: 'Transactions', icon: Receipt },
   { to: '/payroll', label: 'Payroll', icon: UsersThree },
+  ...(isOnChainTreasuryEnabled() ? [{ to: '/treasury', label: 'Treasury', icon: Vault }] : []),
   { to: '/settings', label: 'Settings', icon: GearSix },
 ]

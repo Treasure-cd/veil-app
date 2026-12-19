@@ -11,6 +11,7 @@ import { AppProviders } from './providers/AppProvider'
 import { MotionConfig } from 'framer-motion'
 import Landing from './pages/Landing'
 import Sites from './pages/Sites'
+import { isOnChainTreasuryEnabled } from './modules/solana-contracts'
 
 const SiteEditor = lazy(() => import('./pages/SiteEditor'))
 const SiteCollections = lazy(() => import('./pages/SiteCollections'))
@@ -18,6 +19,7 @@ const SiteInsights = lazy(() => import('./pages/SiteInsights'))
 const MyCollections = lazy(() => import('./pages/MyCollections'))
 const PublicSite = lazy(() => import('./pages/PublicSite'))
 const PublicCollection = lazy(() => import('./pages/PublicCollection'))
+const TreasuryPage = lazy(() => import('./modules/solana-contracts/treasury/TreasuryPage'))
 
 function App() {
   return (
@@ -65,6 +67,16 @@ function App() {
             <Route path="/payments" element={<Payments />} />
             <Route path="/transactions" element={<Transactions />} />
             <Route path="/payroll" element={<Payroll />} />
+            {isOnChainTreasuryEnabled() && (
+              <Route
+                path="/treasury"
+                element={
+                  <Suspense fallback={<p className="py-12 text-center text-sm">Loading treasury…</p>}>
+                    <TreasuryPage />
+                  </Suspense>
+                }
+              />
+            )}
             <Route path="/settings" element={<Settings />} />
             <Route path="/pay/:id" element={<Checkout />} />
           </Route>

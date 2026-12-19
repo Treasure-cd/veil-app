@@ -1,0 +1,21 @@
+[package]
+name = "veil_treasury"
+version = "0.1.0"
+description = "Modular M-of-N multi-admin departmental treasury for Veil Sites and Collections"
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "veil_treasury"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+
+[dependencies]
+anchor-lang = "1.1.2"
+anchor-spl = "1.1.2"

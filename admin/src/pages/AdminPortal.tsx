@@ -25,6 +25,9 @@ import {
 } from '../components/PlatformViews'
 import { RefundModal } from '../components/RefundModal'
 import { RefundsView } from '../components/RefundsView'
+import { AdminMultisigView } from '../modules/solana-multisig/AdminMultisigView'
+import { AdminTestnetBanner } from '../modules/solana-multisig/AdminTestnetBanner'
+import { isAdminMultisigEnabled } from '../modules/solana-multisig/config'
 import { Button } from '../components/ui/Button'
 import {
   formatDateTime,
@@ -55,6 +58,7 @@ type AdminTab =
   | 'flows'
   | 'paj'
   | 'refunds'
+  | 'multisig'
   | 'merchants'
   | 'sites'
   | 'payroll'
@@ -251,6 +255,7 @@ export function AdminPortal() {
 
   return (
     <div className="min-h-dvh pb-12">
+      <AdminTestnetBanner />
       <header className="sticky top-0 z-20 border-b border-primary/10 bg-background/85 backdrop-blur-md">
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3">
@@ -323,6 +328,7 @@ export function AdminPortal() {
                 { key: 'flows', label: 'Flows & Traces' },
                 { key: 'paj', label: 'Paj Cash Trace' },
                 { key: 'refunds', label: `Refunds${overview?.pendingRefundCount ? ` (${overview.pendingRefundCount})` : ''}` },
+                ...(isAdminMultisigEnabled() ? [{ key: 'multisig' as const, label: 'On-Chain Multisig' }] : []),
                 { key: 'merchants', label: 'Merchants' },
                 { key: 'sites', label: 'Sites' },
                 { key: 'payroll', label: 'Payroll & Fiat' },
@@ -868,6 +874,8 @@ export function AdminPortal() {
             onJumpToFlow={(id) => void inspectFlow(id)}
           />
         )}
+
+        {tab === 'multisig' && isAdminMultisigEnabled() && <AdminMultisigView />}
 
         {tab === 'merchants' && admin && <MerchantsView adminRole={admin.role} />}
         {tab === 'sites' && admin && <SitesView adminRole={admin.role} />}
