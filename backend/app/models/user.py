@@ -34,6 +34,8 @@ class User(SQLModel, table=True):
 
     default_settlement_target: Optional[str] = Field(default=None)
 
+    notification_channel: str = Field(default="whatsapp", max_length=16)
+
     payout_mode: str = Field(default="immediate", max_length=16)
 
     payout_schedule: Optional[str] = Field(default=None, max_length=16)

@@ -16,7 +16,7 @@ The API docs are at `http://127.0.0.1:8000/docs`.
 ## Veil Sites
 
 Veil Sites lets an authenticated user create and edit branded public pages at
-`veil.xyz/{slug}`. Management endpoints use the existing Bearer JWT:
+`yourveil.xyz/{slug}`. Management endpoints use the existing Bearer JWT:
 
 - `GET /v1/sites` lists the authenticated user's sites.
 - `POST /v1/sites` creates a site with a unique, URL-safe slug.
@@ -34,7 +34,7 @@ supported.
 ### Payment collections
 
 Site owners can publish fixed-NGN collections with custom payer forms at
-`veil.xyz/{site_slug}/collections/{collection_slug}`. The owner API supports
+`yourveil.xyz/{site_slug}/collections/{collection_slug}`. The owner API supports
 creating/listing collections, publishing or unpublishing them, and reviewing
 their form submissions:
 

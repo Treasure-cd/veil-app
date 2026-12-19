@@ -5,7 +5,7 @@ This guide covers everything needed to deploy and operate **Site Collections** (
 ## System & Infrastructure Requirements
 
 1. **Database**: PostgreSQL 16 (configured via `DATABASE_URL_DEV` / `DATABASE_URL`; Docker Compose provisions `postgres:16-alpine` with named volume `veil_pgdata`).
-2. **Self-Hosted OCR & PDF Rendering Dependencies** (installed automatically inside [backend/Dockerfile](file:///home/peni/Projects/veil/backend/Dockerfile)):
+2. **Self-Hosted OCR & PDF Rendering Dependencies** (installed automatically inside [backend/Dockerfile](../backend/Dockerfile)):
    - `tesseract-ocr`: required for advisory text extraction on PNG/JPEG/WEBP tellers and scanned PDFs.
    - `poppler-utils` (`pdftoppm`): required to rasterize scanned PDF pages for Tesseract OCR.
    - Python packages managed via `backend/pyproject.toml` & `backend/uv.lock`: `pillow`, `pypdf`, `pytesseract`, `openpyxl`, `reportlab`, and `nh3`.
@@ -17,7 +17,7 @@ This guide covers everything needed to deploy and operate **Site Collections** (
 
 ## Newly Added Environment Variables
 
-Add these to `backend/.env` (see [backend/.env.example](file:///home/peni/Projects/veil/backend/.env.example)):
+Add these to `backend/.env` (see [backend/.env.example](../backend/.env.example)):
 
 ### Historical Teller Storage & Self-Hosted OCR (PR #18)
 
@@ -48,7 +48,7 @@ Add these to `backend/.env` (see [backend/.env.example](file:///home/peni/Projec
 
 ## Note on OCR Design (`../fin-eng-basics` Evaluation)
 
-Evaluation of the sibling `../fin-eng-basics` notebooks (`receipt_field_extraction.ipynb`, `ocr_fundamentals.ipynb`, `easyocr.ipynb`) showed that retail POS line-item heuristics (`qty`, `description`, `rebate` tables) do not generalize to Nigerian bank tellers or e-receipts. Only grayscale/autocontrast normalization and `pytesseract.image_to_data` line reconstruction were retained in [teller_ocr.py](file:///home/peni/Projects/veil/backend/app/services/teller_ocr.py), paired with NGN amount, date, Nigerian bank keyword, and teller/NIBSS/session reference patterns. OCR output is strictly advisory and never approves payments or issues receipts automatically.
+Evaluation of the sibling `../fin-eng-basics` notebooks (`receipt_field_extraction.ipynb`, `ocr_fundamentals.ipynb`, `easyocr.ipynb`) showed that retail POS line-item heuristics (`qty`, `description`, `rebate` tables) do not generalize to Nigerian bank tellers or e-receipts. Only grayscale/autocontrast normalization and `pytesseract.image_to_data` line reconstruction were retained in [teller_ocr.py](../backend/app/services/teller_ocr.py), paired with NGN amount, date, Nigerian bank keyword, and teller/NIBSS/session reference patterns. OCR output is strictly advisory and never approves payments or issues receipts automatically.
 
 ## Database Migrations
 
@@ -65,10 +65,10 @@ Key migrations in this stack:
 
 ## Local Docker Compose Stack (API + Background Worker + Persistent Postgres)
 
-The root [docker-compose.yml](file:///home/peni/Projects/veil/docker-compose.yml) provisions:
+The root [docker-compose.yml](../docker-compose.yml) provisions:
 
 - `postgres`: PostgreSQL 16 with persistent named volume `veil_pgdata`.
-- `api`: FastAPI service ([backend/Dockerfile](file:///home/peni/Projects/veil/backend/Dockerfile) with `tesseract-ocr` and `poppler-utils`).
+- `api`: FastAPI service ([backend/Dockerfile](../backend/Dockerfile) with `tesseract-ocr` and `poppler-utils`).
 - `worker`: Asynchronous OCR, weekly retention cleanup, and scheduled merchant batch payout worker (`python -m app.workers.teller_worker`). No teller files are stored in persistent or public local volumes; PDF rendering uses short-lived ephemeral `TemporaryDirectory` cleaned immediately on completion.
 
 Start the stack locally:

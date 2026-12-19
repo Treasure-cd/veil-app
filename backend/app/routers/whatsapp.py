@@ -4,6 +4,7 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
+from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -38,8 +39,14 @@ from app.services.whatsapp_parser import ParsedMessage, parse_message
 from app.services.whatsapp_collections import (
     handle_whatsapp_balance_command,
     handle_whatsapp_collection_message,
+    handle_whatsapp_notify_command,
 )
-from app.services.whatsapp_responses import button_to_command, home_message, payment_created, payment_review
+from app.services.whatsapp_responses import (
+    button_to_command,
+    home_message,
+    payment_created,
+    payment_review,
+)
 from core.config import settings
 from core.session import get_session
 from pydantic import BaseModel
@@ -260,13 +267,24 @@ async def _build_inbound_reply(
             setup_token = await create_setup_token(db, phone)
             setup_url = f"{settings.FRONTEND_URL.rstrip('/')}/settings?whatsapp_setup={setup_token}"
             return (
-                "Hi, I'm Veil. Open this link to connect your WhatsApp to your Veil account:\n"
+                "Hi, I'm Veil 👋\n\n"
+                "You can already use Veil right here in WhatsApp:\n"
+                "• Reply *sites* to browse sites and pay collections\n"
+                "• Reply *subscribe <site-slug>* for new collection alerts\n"
+                "• Reply *receipts* to view your payment receipts\n\n"
+                "Want to accept payments as a merchant? Open this link to connect your Veil account:\n"
                 f"{setup_url}"
             )
 
         user = await db.get(User, linked.merchant_id)
         if not user:
             return APOLOGY
+
+        notify_reply = await handle_whatsapp_notify_command(
+            db, user=user, raw_body=command or body, button_id=button_id
+        )
+        if notify_reply is not None:
+            return notify_reply
 
         balance_reply = await handle_whatsapp_balance_command(
             db, user=user, raw_body=command or body
@@ -287,8 +305,26 @@ async def _build_inbound_reply(
                 await db.commit()
                 session = None
 
-        if button_id == "confirm_payment" and session and session.state == "awaiting_confirmation":
-            parsed = parse_message(session.draft_amount_ngn or "0")
+        raw_low = (body or "").strip().lower()
+        if (
+            (button_id == "change_payment" or raw_low == "change")
+            and session
+            and session.state == "awaiting_confirmation"
+        ):
+            session.state = "awaiting_amount"
+            session.draft_amount_ngn = None
+            session.updated_at = now
+            db.add(session)
+            await db.commit()
+            return "No problem — how much in naira would you like to request? (e.g. `5000 for lunch`)"
+
+        confirming_draft = bool(
+            (button_id == "confirm_payment" or raw_low in {"confirm", "yes"})
+            and session
+            and session.state == "awaiting_confirmation"
+        )
+        if confirming_draft and session:
+            parsed = parse_message(f"link {session.draft_amount_ngn or '0'}")
             parsed["memo"] = session.draft_memo
             parsed["receive_mode"] = session.draft_receive_mode
             parsed["crypto_only"] = session.draft_crypto_only
@@ -367,7 +403,7 @@ async def _build_inbound_reply(
             return "The maximum request is ₦10,000,000. Please send a lower amount."
 
         guided_flow = session is not None or button_id in {"create_payment", "change_payment"}
-        if guided_flow and not (button_id == "confirm_payment" and session and session.state == "awaiting_confirmation"):
+        if guided_flow and not confirming_draft:
             if session:
                 await db.delete(session)
             session = WhatsAppSession(
@@ -526,7 +562,7 @@ async def _handle_inbound_message(
     message = await db.get(WhatsAppMessage, message_id)
     if not message:
         raise RuntimeError("WhatsApp message record disappeared during processing")
-    message.reply_text = reply_text or ""
+    message.reply_text = str(reply_text) if reply_text else ""
     if not reply_text:
         message.replied_at = datetime.now(timezone.utc)
     await db.commit()
@@ -596,32 +632,34 @@ async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_sess
                         button_id=button_id,
                     )
                     if reply_text:
-                        payload = None
-                        if reply_text == MENU:
-                            _, payload = home_message()
-                        elif reply_text.startswith("Review payment link"):
-                            payload = buttons(reply_text, [("confirm_payment", "Create link"), ("change_payment", "Change details"), ("cancel", "Cancel")])
-                        elif reply_text.startswith("Your payment link is ready"):
-                            payload = buttons(reply_text, [("create_payment", "Create another"), ("recent_payments", "View payments")])
-                        elif "Reply *confirm* to get bank transfer" in reply_text:
-                            payload = buttons(reply_text, [("confirm_collection", "Confirm & Pay"), ("cancel", "Cancel")])
+                        interactive_payload = getattr(reply_text, "interactive", None)
+                        if interactive_payload is None:
+                            if reply_text == MENU:
+                                _, interactive_payload = home_message()
+                            elif reply_text.startswith("Review payment link"):
+                                interactive_payload = buttons(reply_text, [("confirm_payment", "Create link"), ("change_payment", "Change details"), ("cancel", "Cancel")])
+                            elif reply_text.startswith("Your payment link is ready"):
+                                interactive_payload = buttons(reply_text, [("create_payment", "Create another"), ("recent_payments", "View payments")])
+                            elif "Reply *confirm* to get bank transfer" in reply_text:
+                                interactive_payload = buttons(reply_text, [("confirm_collection", "Confirm & Pay"), ("cancel", "Cancel")])
                         idempotency_key = f"reply:{message_id}"
                         outbound = (await db.execute(select(WhatsAppOutboundMessage).where(WhatsAppOutboundMessage.idempotency_key == idempotency_key))).scalars().first()
                         if outbound is None:
                             outbound = WhatsAppOutboundMessage(
                                 recipient_phone=from_raw,
-                                message_type="interactive" if payload else "text",
+                                message_type="interactive" if interactive_payload else "text",
                                 idempotency_key=idempotency_key,
-                                payload_json=json.dumps(payload or {"type": "text", "text": {"body": reply_text}}, separators=(",", ":")),
+                                payload_json=json.dumps(interactive_payload or {"type": "text", "text": {"body": str(reply_text)}}, separators=(",", ":")),
                                 status="sending",
                             )
                             db.add(outbound)
                             await db.commit()
                         try:
-                            send_kwargs = {"to_number": from_raw, "body": reply_text}
-                            if payload:
-                                send_kwargs = {"to_number": from_raw, "body": None, "message": payload}
-                            outbound.provider_message_id = await _send_whatsapp(**send_kwargs)
+                            send_kwargs: dict[str, Any] = {"to_number": from_raw, "body": str(reply_text)}
+                            if interactive_payload:
+                                send_kwargs["message"] = interactive_payload
+                            provider_id = await _send_whatsapp(**send_kwargs)
+                            outbound.provider_message_id = provider_id if isinstance(provider_id, str) else None
                             outbound.status = "sent"
                             outbound.error_json = None
                         except Exception as exc:

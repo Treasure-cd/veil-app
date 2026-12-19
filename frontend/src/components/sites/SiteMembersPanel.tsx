@@ -74,7 +74,7 @@ export function SiteMembersPanel({
       <div>
         <h2 className="font-semibold text-primary">Site administrators</h2>
         <p className="mt-1 text-xs text-foreground/55">
-          Delegated site admins can manage this site’s content, collections, receipt templates, tellers, and reports—without access to your other sites or FossaPay wallet setup.
+          Delegated site admins can manage this site’s content, collections, receipt templates, tellers, and reports, without access to your other sites or FossaPay wallet setup.
         </p>
       </div>
 

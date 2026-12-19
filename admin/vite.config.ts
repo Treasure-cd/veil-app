@@ -20,7 +20,9 @@ export default defineConfig(({ mode }) => {
   const wsUrl =
     readVar('SOLANA_WS_URL', 'VITE_SOLANA_WS_URL')?.trim() ||
     rpcUrl.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:')
-  const apiUrl = readVar('API_URL', 'VITE_API_URL')?.trim() ?? ''
+  const rawApiUrl = readVar('API_URL', 'VITE_API_URL')?.trim() ?? ''
+  const apiUrl =
+    rawApiUrl && !/^https?:\/\//i.test(rawApiUrl) ? `https://${rawApiUrl}` : rawApiUrl
 
   const processEnvValues = {
     API_URL: apiUrl,

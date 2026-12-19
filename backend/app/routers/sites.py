@@ -2,15 +2,21 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.site import Site
-from app.models.site_collection import SiteAuditEvent, SiteCollection
+from app.models.site_collection import SiteAuditEvent, SiteCollection, SiteSubscription
 from app.models.user import User
-from app.routers.dependencies import get_current_user
+from app.routers.dependencies import get_current_user, get_optional_user
 from app.services import sites as site_service
+from app.services.notifications import (
+    is_subscribed_to_site,
+    list_user_subscriptions,
+    subscribe_to_site,
+    unsubscribe_from_site,
+)
 from app.services.site_memberships import (
     get_site_with_role,
     invite_site_admin,
@@ -20,8 +26,10 @@ from app.services.site_memberships import (
 )
 from app.services.site_assets import CloudinarySiteAssetStorage, is_cloudinary_logo_configured
 from app.services.site_templates import get_template_data, list_templates
+from app.services.phone_numbers import normalize_phone_number
+from app.services.whatsapp_linking import mask_phone
 from core.session import get_session
-from sqlalchemy import desc
+from sqlalchemy import desc, func
 from sqlmodel import select
 
 router = APIRouter(tags=["sites"])
@@ -334,3 +342,200 @@ async def read_public_site(
         .order_by(desc(SiteCollection.published_at), desc(SiteCollection.created_at))
     )
     return _public_response(site, list(result.scalars().all()))
+
+
+class SiteSubscribeRequest(BaseModel):
+    email: str | None = Field(default=None, max_length=255)
+    phone_e164: str | None = Field(default=None, max_length=32)
+    channel: str | None = Field(default=None, max_length=16)
+
+
+class SiteUnsubscribeRequest(BaseModel):
+    email: str | None = Field(default=None, max_length=255)
+    phone_e164: str | None = Field(default=None, max_length=32)
+
+
+async def _active_subscriber_count(db: AsyncSession, site_id: UUID) -> int:
+    val = (
+        await db.execute(
+            select(func.count(SiteSubscription.id)).where(
+                SiteSubscription.site_id == site_id,
+                SiteSubscription.is_active == True,  # noqa: E712
+            )
+        )
+    ).scalar_one()
+    return int(val or 0)
+
+
+@router.get("/me/subscriptions")
+async def list_my_site_subscriptions(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+):
+    rows = await list_user_subscriptions(db, user=current_user)
+    return [
+        {
+            "id": str(sub.id),
+            "site_id": str(site.id),
+            "site_name": site.name,
+            "site_slug": site.slug,
+            "site_status": site.status,
+            "channel": sub.channel,
+            "subscribed_at": sub.created_at,
+        }
+        for sub, site in rows
+    ]
+
+
+@router.get("/public/sites/{slug}/subscription-status")
+async def get_public_site_subscription_status(
+    slug: str,
+    current_user: User | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_session),
+):
+    site = await site_service.get_public_site(db, slug)
+    count = await _active_subscriber_count(db, site.id)
+    subscribed = False
+    if current_user is not None:
+        subscribed = await is_subscribed_to_site(db, site_id=site.id, user=current_user)
+    return {
+        "site_id": str(site.id),
+        "site_slug": site.slug,
+        "subscribed": subscribed,
+        "subscriber_count": count,
+    }
+
+
+@router.post("/public/sites/{slug}/subscribe")
+async def subscribe_public_site(
+    slug: str,
+    payload: SiteSubscribeRequest | None = None,
+    current_user: User | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_session),
+):
+    site = await site_service.get_public_site(db, slug)
+    req = payload or SiteSubscribeRequest()
+    clean_email = (req.email or "").strip().lower() or None
+    if clean_email and ("@" not in clean_email or "." not in clean_email.split("@")[-1]):
+        raise HTTPException(status_code=422, detail="Enter a valid email address.")
+
+    clean_phone: str | None = None
+    if req.phone_e164 and req.phone_e164.strip():
+        try:
+            raw_phone = req.phone_e164.strip()
+            clean_phone = normalize_phone_number(
+                raw_phone if raw_phone.startswith("+") else f"+{raw_phone}"
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail="Enter a valid WhatsApp phone number with country code (e.g. +2348012345678).",
+            ) from exc
+
+    if current_user is None and not clean_email and not clean_phone:
+        raise HTTPException(
+            status_code=422,
+            detail="Sign in or provide a WhatsApp number or email address to subscribe.",
+        )
+
+    channel = (req.channel or "").strip().lower() or None
+    if channel and channel not in {"whatsapp", "email", "both"}:
+        raise HTTPException(status_code=422, detail="Unsupported notification channel.")
+
+    sub, created = await subscribe_to_site(
+        db,
+        site=site,
+        user=current_user,
+        phone_e164=clean_phone,
+        email=clean_email,
+        channel=channel,
+    )
+    count = await _active_subscriber_count(db, site.id)
+    return {
+        "id": str(sub.id),
+        "site_id": str(site.id),
+        "site_slug": site.slug,
+        "subscribed": True,
+        "already_subscribed": not created,
+        "channel": sub.channel,
+        "subscriber_count": count,
+    }
+
+
+@router.post("/public/sites/{slug}/unsubscribe")
+async def unsubscribe_public_site(
+    slug: str,
+    payload: SiteUnsubscribeRequest | None = None,
+    current_user: User | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_session),
+):
+    site = await site_service.get_public_site(db, slug)
+    req = payload or SiteUnsubscribeRequest()
+    clean_email = (req.email or "").strip().lower() or None
+    clean_phone: str | None = None
+    if req.phone_e164 and req.phone_e164.strip():
+        try:
+            raw_phone = req.phone_e164.strip()
+            clean_phone = normalize_phone_number(
+                raw_phone if raw_phone.startswith("+") else f"+{raw_phone}"
+            )
+        except ValueError:
+            clean_phone = None
+
+    if current_user is None and not clean_email and not clean_phone:
+        raise HTTPException(
+            status_code=422,
+            detail="Sign in or provide the subscribed WhatsApp number or email address.",
+        )
+
+    removed = await unsubscribe_from_site(
+        db,
+        site=site,
+        user=current_user,
+        phone_e164=clean_phone,
+        email=clean_email,
+    )
+    count = await _active_subscriber_count(db, site.id)
+    return {
+        "site_id": str(site.id),
+        "site_slug": site.slug,
+        "subscribed": False,
+        "unsubscribed": removed,
+        "subscriber_count": count,
+    }
+
+
+@router.get("/sites/{site_id}/subscribers")
+async def list_site_subscribers(
+    site_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+):
+    site, _ = await get_site_with_role(db, current_user, site_id, required_role="site_admin")
+    rows = (
+        await db.execute(
+            select(SiteSubscription)
+            .where(
+                SiteSubscription.site_id == site.id,
+                SiteSubscription.is_active == True,  # noqa: E712
+            )
+            .order_by(desc(SiteSubscription.created_at))
+        )
+    ).scalars().all()
+    return {
+        "site_id": str(site.id),
+        "count": len(rows),
+        "whatsapp_count": sum(1 for r in rows if r.phone_e164),
+        "email_count": sum(1 for r in rows if r.email),
+        "subscribers": [
+            {
+                "id": str(r.id),
+                "channel": r.channel,
+                "has_user": r.user_id is not None,
+                "phone_masked": mask_phone(r.phone_e164) if r.phone_e164 else None,
+                "email": r.email,
+                "created_at": r.created_at,
+            }
+            for r in rows
+        ],
+    }

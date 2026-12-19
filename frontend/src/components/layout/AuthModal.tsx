@@ -344,7 +344,7 @@ export function AuthModal({ open, dismissible = false, onClose }: AuthModalProps
         {tab === 'whatsapp' && (
           <div className="flex flex-col gap-4">
             <p className="text-sm text-foreground/70">
-              Link your WhatsApp number to sign in — no wallet needed. Buyers can still pay with crypto or bank transfer, and funds settle in NGN to your bank account.
+              Link your WhatsApp number to sign in without a wallet. Buyers can still pay with crypto or bank transfer, and funds settle in NGN to your bank account.
             </p>
 
             {waLoading && !waChallenge ? (
