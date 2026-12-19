@@ -111,6 +111,31 @@ export interface MerchantBankAccount {
   createdAt?: string | null
 }
 
+export interface RefundSiteAccountingSummary {
+  siteId: string
+  siteName: string
+  siteSlug: string
+  fossapaySetupStatus: string
+  fossapayWalletId: string | null
+  liveAvailableBalanceNgn: string | null
+  liveBalanceError: string | null
+  balanceSource: 'live_fossapay_wallet' | 'ledger_estimate'
+  collectedGrossNgn: string
+  netCollectedNgn: string
+  payoutsCompletedNgn: string
+  payoutsInFlightNgn: string
+  refundsCompletedNgn: string
+  refundsPendingNgn: string
+  ledgerAvailableNgn: string
+  effectiveAvailableNgn: string
+  otherPendingRefundsNgn: string
+  canAffordRefund: boolean
+  canAffordAllPending: boolean
+  shortfallNgn: string
+  shortfallWithPendingNgn: string
+  affordabilityStatus: 'sufficient' | 'tight_with_pending' | 'insufficient'
+}
+
 export interface RefundItem {
   id: string
   paymentIntentId: string | null
@@ -133,7 +158,14 @@ export interface RefundItem {
   requiresDualApproval: boolean
   status: 'requested' | 'approved' | 'processing' | 'completed' | 'failed' | 'rejected'
   failureReason: string | null
-  requestedByAdminId: string
+  requestedByAdminId: string | null
+  requestedByUserId?: string | null
+  siteId?: string | null
+  collectionSubmissionId?: string | null
+  siteName?: string | null
+  siteSlug?: string | null
+  collectionName?: string | null
+  siteAccounting?: RefundSiteAccountingSummary | null
   approvedByAdminId: string | null
   executedByAdminId: string | null
   rejectedByAdminId: string | null
@@ -829,6 +861,65 @@ export interface AdminMasterWalletAudit {
     payoutCount: number
   }[]
 }
+
+export interface AdminSiteAccounting {
+  site: {
+    id: string
+    name: string
+    slug: string
+    status: string
+    ownerId: string
+  }
+  wallet: {
+    setupStatus: string
+    walletId: string | null
+    splitCode: string | null
+    bankName: string | null
+    accountNumber: string | null
+    currency: string
+    liveAvailableBalanceNgn: string | null
+    liveBalanceError: string | null
+  }
+  summary: {
+    paidOnlineCount: number
+    collectedGrossNgn: string
+    checkoutFeesNgn: string
+    netCollectedNgn: string
+    siteWalletNetCollectedNgn: string
+    masterWalletNetCollectedNgn: string
+    cryptoCollectedNgn: string
+    payoutsCompletedNgn: string
+    payoutsInFlightNgn: string
+    refundsCompletedNgn: string
+    fossapayRefundsCompletedNgn: string
+    manualOrOnchainRefundsCompletedNgn: string
+    refundsPendingNgn: string
+    completedRefundCount: number
+    pendingRefundCount: number
+    ledgerAvailableNgn: string
+    ledgerAfterPendingRefundsNgn: string
+    effectiveAvailableNgn: string
+    effectiveAfterPendingRefundsNgn: string
+    liveMinusLedgerNgn: string | null
+    balanceSource: 'live_fossapay_wallet' | 'ledger_estimate'
+  }
+  collections: {
+    collectionId: string
+    name: string
+    slug: string
+    status: string
+    amountNgn: number
+    paidCount: number
+    collectedGrossNgn: string
+    checkoutFeesNgn: string
+    netCollectedNgn: string
+    refundedCompletedNgn: string
+    refundsPendingNgn: string
+  }[]
+}
+
+export const getAdminSiteAccounting = (siteId: string) =>
+  adminApi<AdminSiteAccounting>(`/v1/admin/sites/${siteId}/accounting`)
 
 export const getAdminMasterWalletAudit = () =>
   adminApi<AdminMasterWalletAudit>('/v1/admin/fiat/master-audit')

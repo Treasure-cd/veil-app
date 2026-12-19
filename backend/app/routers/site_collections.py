@@ -15,6 +15,7 @@ from solders.pubkey import Pubkey
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlmodel import select
 
+from app.models.admin import Refund, RefundRail, RefundReasonCode, RefundStatus
 from app.models.payment import PaymentIntent
 from app.models.site import Site, utc_now
 from app.models.site_collection import (
@@ -52,6 +53,7 @@ from app.services.receipts import (
     revoke_receipt,
     validate_and_sanitize_receipt_template,
 )
+from app.services.refunds import create_site_collection_refund, serialize_refund
 from app.services.site_memberships import get_site_with_role, record_site_audit
 from app.services.sites import get_owned_site
 from app.services.whatsapp_collections import notify_site_admins_historical_approved
@@ -1018,10 +1020,27 @@ async def unpublish_collection(
     return _collection_response(collection, category=cat, invite_count=len(inv_rows))
 
 
+class SiteCollectionRefundRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rail: Literal["external_manual", "onchain_verified", "fossapay_payout"] = "external_manual"
+    reason_code: str = Field(default=RefundReasonCode.DUPLICATE_RAIL_PAYMENT.value, max_length=48)
+    reason_note: str = Field(min_length=3, max_length=500)
+    amount_ngn: int | None = Field(default=None, ge=1)
+    destination_bank_code: str | None = Field(default=None, max_length=64)
+    destination_bank_name: str | None = Field(default=None, max_length=199)
+    destination_account_number: str | None = Field(default=None, max_length=64)
+    destination_account_name: str | None = Field(default=None, max_length=199)
+    destination_wallet_address: str | None = Field(default=None, max_length=64)
+    tx_signature: str | None = Field(default=None, max_length=128)
+    external_reference: str | None = Field(default=None, max_length=128)
+
+
 @router.get("/sites/{site_id}/collections/{collection_id}/submissions")
 async def list_submissions(
     site_id: UUID,
     collection_id: UUID,
+    include_refunded: bool = True,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
@@ -1031,18 +1050,122 @@ async def list_submissions(
     submissions = await collection_service.list_collection_submissions(
         db, collection
     )
-    return [
-        {
-            "id": str(submission.id),
-            "payment_intent_id": str(submission.payment_intent_id)
-            if submission.payment_intent_id
-            else None,
-            "payment_status": intent.status if intent else "not_created",
-            "responses": submission.response_data,
-            "created_at": submission.created_at,
-        }
-        for submission, intent in submissions
-    ]
+    intent_ids = [intent.id for _, intent in submissions if intent is not None]
+    latest_refund_by_intent: dict[UUID, Refund] = {}
+    completed_refund_by_intent: dict[UUID, Refund] = {}
+    if intent_ids:
+        refund_rows = (
+            await db.execute(
+                select(Refund)
+                .where(
+                    Refund.payment_intent_id.in_(intent_ids),
+                    Refund.status.notin_(
+                        (RefundStatus.REJECTED.value, RefundStatus.FAILED.value)
+                    ),
+                )
+                .order_by(Refund.created_at.desc())
+            )
+        ).scalars().all()
+        for ref in refund_rows:
+            if ref.payment_intent_id is None:
+                continue
+            if ref.payment_intent_id not in latest_refund_by_intent:
+                latest_refund_by_intent[ref.payment_intent_id] = ref
+            if (
+                ref.status == RefundStatus.COMPLETED.value
+                and ref.payment_intent_id not in completed_refund_by_intent
+            ):
+                completed_refund_by_intent[ref.payment_intent_id] = ref
+
+    result = []
+    for submission, intent in submissions:
+        completed_ref = completed_refund_by_intent.get(intent.id) if intent else None
+        active_ref = completed_ref or (latest_refund_by_intent.get(intent.id) if intent else None)
+        is_refunded = completed_ref is not None
+        if not include_refunded and is_refunded:
+            continue
+        raw_status = intent.status if intent else "not_created"
+        payment_status = "refunded" if is_refunded else raw_status
+        result.append(
+            {
+                "id": str(submission.id),
+                "payment_intent_id": str(submission.payment_intent_id)
+                if submission.payment_intent_id
+                else None,
+                "payment_status": payment_status,
+                "raw_payment_status": raw_status,
+                "payer_name": submission.payer_name,
+                "payer_email": submission.payer_email,
+                "amount_ngn": int(Decimal(intent.amount_ngn or collection.amount_ngn))
+                if intent
+                else collection.amount_ngn,
+                "paid_via": intent.paid_via if intent else None,
+                "refund_id": str(active_ref.id) if active_ref else None,
+                "refund_status": active_ref.status if active_ref else None,
+                "refund_rail": active_ref.rail if active_ref else None,
+                "refund_amount_ngn": active_ref.amount_ngn if active_ref else None,
+                "refund_reason_code": active_ref.reason_code if active_ref else None,
+                "refund_reason_note": active_ref.reason_note if active_ref else None,
+                "refund_reference": (
+                    (active_ref.tx_signature or active_ref.external_reference)
+                    if active_ref
+                    else None
+                ),
+                "refunded_at": (
+                    (active_ref.completed_at or active_ref.created_at)
+                    if active_ref
+                    else None
+                ),
+                "responses": submission.response_data,
+                "created_at": submission.created_at,
+            }
+        )
+    return result
+
+
+@router.post(
+    "/sites/{site_id}/collections/{collection_id}/submissions/{submission_id}/refund",
+    status_code=status.HTTP_201_CREATED,
+)
+async def refund_collection_submission(
+    site_id: UUID,
+    collection_id: UUID,
+    submission_id: UUID,
+    payload: SiteCollectionRefundRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+):
+    site, collection = await _owned_collection(db, current_user, site_id, collection_id)
+    submission = await db.get(SiteCollectionSubmission, submission_id)
+    if submission is None or submission.collection_id != collection.id:
+        raise HTTPException(status_code=404, detail="Collection submission not found.")
+
+    refund = await create_site_collection_refund(
+        db,
+        site=site,
+        collection=collection,
+        submission=submission,
+        actor=current_user,
+        rail=payload.rail,
+        reason_code=payload.reason_code,
+        reason_note=payload.reason_note,
+        amount_ngn=payload.amount_ngn,
+        destination_bank_code=payload.destination_bank_code,
+        destination_bank_name=payload.destination_bank_name,
+        destination_account_number=payload.destination_account_number,
+        destination_account_name=payload.destination_account_name,
+        destination_wallet_address=payload.destination_wallet_address,
+        tx_signature=payload.tx_signature,
+        external_reference=payload.external_reference,
+    )
+    return {
+        "refund": serialize_refund(refund),
+        "submission_status": (
+            "refunded"
+            if refund.status == RefundStatus.COMPLETED.value
+            else "refund_requested"
+        ),
+    }
 
 
 def _teller_response(item: HistoricalTellerSubmission) -> dict[str, Any]:
@@ -1208,14 +1331,15 @@ async def collection_report(
     start_date: date | None = None,
     end_date: date | None = None,
     search_q: str | None = None,
+    include_refunded: bool = True,
     page: int = 1,
     page_size: int = 25,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
     site, _ = await get_site_with_role(db, current_user, site_id, required_role="site_admin")
-    report = await query_site_collection_report(db, site=site, collection_id=collection_id, status_filter=status_filter, route_filter=route_filter, search_q=search_q, start_dt=datetime.combine(start_date, time.min) if start_date else None, end_dt=datetime.combine(end_date, time.max) if end_date else None, page=max(1, page), page_size=min(max(1, page_size), 100))
-    return {"summary": report.summary, "total": report.total_filtered, "page": max(1, page), "page_size": min(max(1, page_size), 100), "rows": report.rows}
+    report = await query_site_collection_report(db, site=site, collection_id=collection_id, status_filter=status_filter, route_filter=route_filter, include_refunded=include_refunded, search_q=search_q, start_dt=datetime.combine(start_date, time.min) if start_date else None, end_dt=datetime.combine(end_date, time.max) if end_date else None, page=max(1, page), page_size=min(max(1, page_size), 100))
+    return {"summary": report.summary, "total": report.total_filtered, "page": max(1, page), "page_size": min(max(1, page_size), 100), "include_refunded": include_refunded, "rows": report.rows}
 
 
 @router.get("/sites/{site_id}/reports/collections.xlsx")
@@ -1228,12 +1352,13 @@ async def export_collection_report(
     start_date: date | None = None,
     end_date: date | None = None,
     search_q: str | None = None,
+    include_refunded: bool = True,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
     site, _ = await get_site_with_role(db, current_user, site_id, required_role="site_admin")
-    report = await query_site_collection_report(db, site=site, collection_id=collection_id, status_filter=status_filter, route_filter=route_filter, search_q=search_q, start_dt=datetime.combine(start_date, time.min) if start_date else None, end_dt=datetime.combine(end_date, time.max) if end_date else None, paginate=False)
-    workbook = build_collections_xlsx_workbook(site=site, report=report)
+    report = await query_site_collection_report(db, site=site, collection_id=collection_id, status_filter=status_filter, route_filter=route_filter, include_refunded=include_refunded, search_q=search_q, start_dt=datetime.combine(start_date, time.min) if start_date else None, end_dt=datetime.combine(end_date, time.max) if end_date else None, paginate=False)
+    workbook = build_collections_xlsx_workbook(site=site, report=report, include_refunded=include_refunded)
     return Response(content=workbook, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f'attachment; filename="{site.slug}-collections.xlsx"'})
 
 

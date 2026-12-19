@@ -92,8 +92,50 @@ export interface CollectionSubmission {
   id: string
   payment_intent_id: string | null
   payment_status: string
+  raw_payment_status?: string
+  payer_name?: string | null
+  payer_email?: string | null
+  amount_ngn?: number
+  paid_via?: string | null
+  refund_id?: string | null
+  refund_status?: string | null
+  refund_rail?: string | null
+  refund_amount_ngn?: string | null
+  refund_reason_code?: string | null
+  refund_reason_note?: string | null
+  refund_reference?: string | null
+  refunded_at?: string | null
   responses: Record<string, string | boolean>
   created_at: string
+}
+
+export type SiteCollectionRefundRail = 'external_manual' | 'onchain_verified' | 'fossapay_payout'
+
+export interface SiteCollectionRefundPayload {
+  rail: SiteCollectionRefundRail
+  reason_code: string
+  reason_note: string
+  amount_ngn?: number
+  destination_bank_code?: string
+  destination_bank_name?: string
+  destination_account_number?: string
+  destination_account_name?: string
+  destination_wallet_address?: string
+  tx_signature?: string
+  external_reference?: string
+}
+
+export interface SiteCollectionRefundResponse {
+  refund: {
+    id: string
+    rail: string
+    status: string
+    amountNgn: string | null
+    reasonCode: string
+    reasonNote: string
+    requiresDualApproval: boolean
+  }
+  submission_status: 'refunded' | 'refund_requested'
 }
 
 export interface SiteFossaPayWallet {
@@ -251,6 +293,14 @@ export interface CollectionReportRow {
   receipt_id: string | null
   receipt_number: string | null
   receipt_status: string | null
+  refund_id?: string | null
+  refund_status?: string | null
+  refund_rail?: string | null
+  refund_amount_ngn?: string | null
+  refund_reason_code?: string | null
+  refund_reason_note?: string | null
+  refund_reference?: string | null
+  refunded_at?: string | null
   responses: Record<string, string | boolean>
   submitted_at: string
   paid_at: string | null
@@ -265,6 +315,7 @@ export interface CollectionReportResponse {
     pending_count: number
     failed_or_cancelled_count: number
     refunded_count: number
+    refunded_ngn?: string
     historical_review_count: number
     historical_approved_count: number
     historical_approved_ngn: string
@@ -281,6 +332,7 @@ export interface CollectionReportFilters {
   collection_id?: string
   status_filter?: string
   route_filter?: string
+  include_refunded?: boolean
   start_date?: string
   end_date?: string
   search_q?: string
@@ -326,6 +378,7 @@ function reportQueryParams(filters: CollectionReportFilters): string {
   if (filters.collection_id && filters.collection_id !== 'all') params.set('collection_id', filters.collection_id)
   if (filters.status_filter && filters.status_filter !== 'all') params.set('status_filter', filters.status_filter)
   if (filters.route_filter && filters.route_filter !== 'all') params.set('route_filter', filters.route_filter)
+  if (filters.include_refunded !== undefined) params.set('include_refunded', String(filters.include_refunded))
   if (filters.start_date) params.set('start_date', filters.start_date)
   if (filters.end_date) params.set('end_date', filters.end_date)
   if (filters.search_q?.trim()) params.set('search_q', filters.search_q.trim())
@@ -662,6 +715,20 @@ export const listMyInvitedCollections = () =>
 
 export const getMyReceiptDetail = (receiptId: string) =>
   api<ReceiptSummary>(`/v1/me/receipts/${receiptId}`)
+
+export const refundCollectionSubmission = (
+  siteId: string,
+  collectionId: string,
+  submissionId: string,
+  payload: SiteCollectionRefundPayload,
+) =>
+  api<SiteCollectionRefundResponse>(
+    `/v1/sites/${siteId}/collections/${collectionId}/submissions/${submissionId}/refund`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  )
 
 export async function downloadMyReceiptPdf(receiptId: string, filename: string) {
   const res = await apiRawFetch(`/v1/me/receipts/${receiptId}.pdf`)

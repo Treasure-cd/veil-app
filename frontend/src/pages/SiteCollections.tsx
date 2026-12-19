@@ -16,6 +16,10 @@ import {
 } from '@phosphor-icons/react'
 import { Button } from '../components/ui/Button'
 import { CollectionShareModal } from '../components/sites/CollectionShareModal'
+import {
+  CollectionRefundModal,
+  type RefundTargetSubmission,
+} from '../components/sites/CollectionRefundModal'
 import { ReceiptTemplatesPanel } from '../components/sites/ReceiptTemplatesPanel'
 import { SiteMembersPanel } from '../components/sites/SiteMembersPanel'
 import { TellerReviewPanel } from '../components/sites/TellerReviewPanel'
@@ -87,18 +91,36 @@ function csvCell(value: string | boolean | null | undefined) {
 function downloadResponses(
   collection: SiteCollection,
   submissions: CollectionSubmission[],
+  includeRefunded: boolean,
 ) {
-  const header = ['Submitted at', 'Payment status', ...collection.form_fields.map((field) => field.label)]
-  const rows = submissions.map((submission) => [
+  const filtered = includeRefunded
+    ? submissions
+    : submissions.filter((submission) => submission.payment_status !== 'refunded')
+  const header = [
+    'Submitted at',
+    'Payment status',
+    'Refund status',
+    'Refunded amount (NGN)',
+    'Refund reason',
+    'Refund reference',
+    'Refunded at',
+    ...collection.form_fields.map((field) => field.label),
+  ]
+  const rows = filtered.map((submission) => [
     submission.created_at,
     submission.payment_status,
+    submission.refund_status ?? '',
+    submission.refund_amount_ngn ?? '',
+    submission.refund_reason_note ?? submission.refund_reason_code ?? '',
+    submission.refund_reference ?? '',
+    submission.refunded_at ?? '',
     ...collection.form_fields.map((field) => submission.responses[field.id] ?? ''),
   ])
   const content = [header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n')
   const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }))
   const anchor = document.createElement('a')
   anchor.href = url
-  anchor.download = `${collection.slug}-responses.csv`
+  anchor.download = `${collection.slug}-responses${includeRefunded ? '-with-refunds' : ''}.csv`
   anchor.click()
   URL.revokeObjectURL(url)
 }
@@ -113,6 +135,8 @@ export default function SiteCollections() {
   const [newCategoryName, setNewCategoryName] = useState('')
   const [newCategoryDesc, setNewCategoryDesc] = useState('')
   const [savingCategory, setSavingCategory] = useState(false)
+  const [includeRefundedCsv, setIncludeRefundedCsv] = useState(true)
+  const [refundTarget, setRefundTarget] = useState<RefundTargetSubmission | null>(null)
   const [deletingCategoryId, setDeletingCategoryId] = useState<string | null>(null)
   const [collections, setCollections] = useState<SiteCollection[]>([])
   const [name, setName] = useState('')
@@ -1118,13 +1142,23 @@ export default function SiteCollections() {
                       {expandedCollection === collection.id ? 'Hide responses' : 'View responses'}
                     </button>
                     {rows && rows.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => downloadResponses(collection, rows)}
-                        className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
-                      >
-                        <DownloadSimple size={15} /> Export CSV
-                      </button>
+                      <>
+                        <label className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground/70">
+                          <input
+                            type="checkbox"
+                            checked={includeRefundedCsv}
+                            onChange={(e) => setIncludeRefundedCsv(e.target.checked)}
+                          />
+                          Include refunded in CSV
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => downloadResponses(collection, rows, includeRefundedCsv)}
+                          className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+                        >
+                          <DownloadSimple size={15} /> Export CSV
+                        </button>
+                      </>
                     )}
                   </div>
                   {expandedCollection === collection.id && (
@@ -1142,20 +1176,73 @@ export default function SiteCollections() {
                               {collection.form_fields.map((field) => (
                                 <th key={field.id} className="py-2 pr-3">{field.label}</th>
                               ))}
+                              <th className="py-2 text-right">Action</th>
                             </tr>
                           </thead>
                           <tbody>
-                            {rows.map((row) => (
-                              <tr key={row.id} className="border-t border-primary/5">
-                                <td className="py-2 pr-3">{new Date(row.created_at).toLocaleString()}</td>
-                                <td className="py-2 pr-3 capitalize">{row.payment_status}</td>
-                                {collection.form_fields.map((field) => (
-                                  <td key={field.id} className="py-2 pr-3">
-                                    {String(row.responses[field.id] ?? '')}
+                            {rows.map((row) => {
+                              const isPaid =
+                                (row.payment_status === 'funded' || row.payment_status === 'claimed') &&
+                                !row.refund_status
+                              const isRefunded = row.payment_status === 'refunded'
+                              const hasPendingRefund = Boolean(
+                                row.refund_status && row.refund_status !== 'completed',
+                              )
+                              return (
+                                <tr key={row.id} className="border-t border-primary/5">
+                                  <td className="py-2 pr-3">{new Date(row.created_at).toLocaleString()}</td>
+                                  <td className="py-2 pr-3">
+                                    <span
+                                      className={`inline-flex rounded-pill px-2 py-0.5 text-xs font-medium capitalize ${
+                                        isRefunded
+                                          ? 'bg-sky-100 text-sky-800 dark:bg-sky-500/15 dark:text-sky-300'
+                                          : hasPendingRefund
+                                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'
+                                            : row.payment_status === 'funded' || row.payment_status === 'claimed'
+                                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                              : 'bg-foreground/10 text-foreground/70'
+                                      }`}
+                                    >
+                                      {hasPendingRefund ? `refund ${row.refund_status}` : row.payment_status}
+                                    </span>
+                                    {row.refund_reason_note && (
+                                      <p className="mt-0.5 text-[11px] text-foreground/55">
+                                        {row.refund_reason_note}
+                                      </p>
+                                    )}
                                   </td>
-                                ))}
-                              </tr>
-                            ))}
+                                  {collection.form_fields.map((field) => (
+                                    <td key={field.id} className="py-2 pr-3">
+                                      {String(row.responses[field.id] ?? '')}
+                                    </td>
+                                  ))}
+                                  <td className="py-2 text-right">
+                                    {isPaid && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setRefundTarget({
+                                            siteId,
+                                            collectionId: collection.id,
+                                            collectionName: collection.name,
+                                            submissionId: row.id,
+                                            payerLabel:
+                                              row.payer_name ||
+                                              row.payer_email ||
+                                              String(Object.values(row.responses)[0] || 'Payer'),
+                                            amountNgn: row.amount_ngn ?? collection.amount_ngn,
+                                            paidVia: row.paid_via,
+                                          })
+                                        }
+                                        className="text-xs font-semibold text-primary hover:underline"
+                                      >
+                                        Refund
+                                      </button>
+                                    )}
+                                  </td>
+                                </tr>
+                              )
+                            })}
                           </tbody>
                         </table>
                       )}
@@ -1185,6 +1272,21 @@ export default function SiteCollections() {
           />
         )
       })()}
+      <CollectionRefundModal
+        target={refundTarget}
+        onClose={() => setRefundTarget(null)}
+        onCompleted={async (res) => {
+          setNotice(
+            res.submission_status === 'refunded'
+              ? 'Refund recorded and receipt revoked.'
+              : 'FossaPay refund request queued for Veil Ops review.',
+          )
+          if (refundTarget) {
+            const refreshed = await listCollectionSubmissions(siteId, refundTarget.collectionId)
+            setSubmissions((curr) => ({ ...curr, [refundTarget.collectionId]: refreshed }))
+          }
+        }}
+      />
     </div>
   )
 }

@@ -79,6 +79,7 @@ async def query_site_collection_report(
     collection_id: UUID | None = None,
     status_filter: str | None = None,
     route_filter: str | None = None,
+    include_refunded: bool = True,
     start_dt: datetime | None = None,
     end_dt: datetime | None = None,
     search_q: str | None = None,
@@ -100,6 +101,7 @@ async def query_site_collection_report(
                 "pending_count": 0,
                 "failed_or_cancelled_count": 0,
                 "refunded_count": 0,
+                "refunded_ngn": "0",
                 "historical_review_count": 0,
                 "historical_approved_count": 0,
                 "historical_approved_ngn": "0",
@@ -128,6 +130,8 @@ async def query_site_collection_report(
     intent_ids = [intent.id for _, intent in sub_rows if intent is not None]
     fiat_by_intent: dict[UUID, FiatPayment] = {}
     refund_intents: set[UUID] = set()
+    latest_refund_by_intent: dict[UUID, Refund] = {}
+    completed_refund_by_intent: dict[UUID, Refund] = {}
     receipt_by_intent: dict[UUID, SiteCollectionReceipt] = {}
     if intent_ids:
         fiat_rows = (
@@ -146,13 +150,25 @@ async def query_site_collection_report(
 
         refund_rows = (
             await db.execute(
-                select(Refund.payment_intent_id).where(
+                select(Refund)
+                .where(
                     Refund.payment_intent_id.in_(intent_ids),
-                    Refund.status == RefundStatus.COMPLETED.value,
+                    Refund.status.notin_(
+                        (RefundStatus.REJECTED.value, RefundStatus.FAILED.value)
+                    ),
                 )
+                .order_by(Refund.created_at.desc())
             )
-        ).all()
-        refund_intents = {row[0] for row in refund_rows if row[0] is not None}
+        ).scalars().all()
+        for ref in refund_rows:
+            if ref.payment_intent_id is None:
+                continue
+            if ref.payment_intent_id not in latest_refund_by_intent:
+                latest_refund_by_intent[ref.payment_intent_id] = ref
+            if ref.status == RefundStatus.COMPLETED.value:
+                refund_intents.add(ref.payment_intent_id)
+                if ref.payment_intent_id not in completed_refund_by_intent:
+                    completed_refund_by_intent[ref.payment_intent_id] = ref
 
         receipt_rows = (
             await db.execute(
@@ -197,6 +213,7 @@ async def query_site_collection_report(
     pending_count = 0
     failed_count = 0
     refunded_count = 0
+    refunded_ngn = Decimal("0")
     hist_review_count = 0
     hist_approved_count = 0
     hist_approved_ngn = Decimal("0")
@@ -209,6 +226,12 @@ async def query_site_collection_report(
         norm_status = _derive_online_status(intent, has_refund)
         fiat = fiat_by_intent.get(intent.id) if intent else None
         receipt = receipt_by_intent.get(intent.id) if intent else None
+        active_refund = (
+            completed_refund_by_intent.get(intent.id)
+            or latest_refund_by_intent.get(intent.id)
+            if intent
+            else None
+        )
         route = (intent.paid_via if intent and intent.paid_via else ("fossapay" if fiat else (sub.source or "web")))
         amount_int = int(Decimal(intent.amount_ngn or collection.amount_ngn)) if intent else collection.amount_ngn
 
@@ -220,6 +243,11 @@ async def query_site_collection_report(
             pending_count += 1
         elif norm_status == "refunded":
             refunded_count += 1
+            refunded_ngn += Decimal(
+                active_refund.amount_ngn
+                if active_refund and active_refund.amount_ngn
+                else str(amount_int)
+            )
         else:
             failed_count += 1
 
@@ -247,9 +275,25 @@ async def query_site_collection_report(
                 "receipt_id": str(receipt.id) if receipt else None,
                 "receipt_number": receipt.receipt_number if receipt else None,
                 "receipt_status": receipt.status if receipt else None,
+                "refund_id": str(active_refund.id) if active_refund else None,
+                "refund_status": active_refund.status if active_refund else None,
+                "refund_rail": active_refund.rail if active_refund else None,
+                "refund_amount_ngn": active_refund.amount_ngn if active_refund else None,
+                "refund_reason_code": active_refund.reason_code if active_refund else None,
+                "refund_reason_note": active_refund.reason_note if active_refund else None,
+                "refund_reference": (
+                    (active_refund.tx_signature or active_refund.external_reference)
+                    if active_refund
+                    else None
+                ),
+                "refunded_at": (
+                    (active_refund.completed_at or active_refund.created_at)
+                    if active_refund
+                    else None
+                ),
                 "responses": sub.response_data or {},
                 "submitted_at": sub.created_at,
-                "paid_at": (fiat.completed_at or intent.updated_at) if norm_status == "paid" and intent else None,
+                "paid_at": (fiat.completed_at or intent.updated_at) if norm_status in {"paid", "refunded"} and intent else None,
             }
         )
 
@@ -292,6 +336,14 @@ async def query_site_collection_report(
                 "receipt_id": str(receipt.id) if receipt else None,
                 "receipt_number": receipt.receipt_number if receipt else None,
                 "receipt_status": receipt.status if receipt else None,
+                "refund_id": None,
+                "refund_status": None,
+                "refund_rail": None,
+                "refund_amount_ngn": None,
+                "refund_reason_code": None,
+                "refund_reason_note": None,
+                "refund_reference": None,
+                "refunded_at": None,
                 "responses": h.response_data or {},
                 "submitted_at": h.created_at,
                 "paid_at": h.claimed_paid_at or h.reviewed_at,
@@ -308,6 +360,8 @@ async def query_site_collection_report(
             filtered = [r for r in filtered if r["status"] in {"failed", "cancelled", "expired"}]
         else:
             filtered = [r for r in filtered if r["status"] == sf]
+    elif not include_refunded:
+        filtered = [r for r in filtered if r["status"] != "refunded"]
 
     if route_filter and route_filter != "all":
         rf = route_filter.strip().lower()
@@ -347,6 +401,7 @@ async def query_site_collection_report(
             "pending_count": pending_count,
             "failed_or_cancelled_count": failed_count,
             "refunded_count": refunded_count,
+            "refunded_ngn": str(refunded_ngn),
             "historical_review_count": hist_review_count,
             "historical_approved_count": hist_approved_count,
             "historical_approved_ngn": str(hist_approved_ngn),
@@ -368,6 +423,7 @@ def build_collections_xlsx_workbook(
     *,
     site: Site,
     report: CollectionReportData,
+    include_refunded: bool = True,
 ) -> bytes:
     """Generate a formatted, formula-safe real Excel workbook honoring active filters."""
     wb = Workbook()
@@ -384,6 +440,8 @@ def build_collections_xlsx_workbook(
         ["Pending Online Count", report.summary["pending_count"]],
         ["Failed / Cancelled Count", report.summary["failed_or_cancelled_count"]],
         ["Refunded Count", report.summary["refunded_count"]],
+        ["Refunded Total (NGN)", int(Decimal(report.summary.get("refunded_ngn", "0")))],
+        ["Refunded Records Included", "Yes" if include_refunded else "No"],
         ["Historical Pending Review", report.summary["historical_review_count"]],
         ["Historical Approved Count", report.summary["historical_approved_count"]],
         ["Historical Approved Total (NGN)", int(Decimal(report.summary["historical_approved_ngn"]))],
@@ -433,6 +491,11 @@ def build_collections_xlsx_workbook(
         "Payer Reference",
         "Receipt Number",
         "Receipt Status",
+        "Refund Status",
+        "Refunded Amount (NGN)",
+        "Refund Reason",
+        "Refund Reference",
+        "Refunded At (UTC)",
     ]
     headers = base_headers + [sanitize_excel_value(label) for _, label in form_field_defs]
     ws_records.append(headers)
@@ -451,6 +514,16 @@ def build_collections_xlsx_workbook(
             r["paid_at"].strftime("%Y-%m-%d %H:%M:%S")
             if isinstance(r.get("paid_at"), datetime)
             else ""
+        )
+        refunded_at = (
+            r["refunded_at"].strftime("%Y-%m-%d %H:%M:%S")
+            if isinstance(r.get("refunded_at"), datetime)
+            else ""
+        )
+        refund_reason = (
+            f"{r.get('refund_reason_code')}: {r.get('refund_reason_note')}"
+            if r.get("refund_reason_code") and r.get("refund_reason_note")
+            else (r.get("refund_reason_note") or r.get("refund_reason_code") or "")
         )
         row_values: list[Any] = [
             sanitize_excel_value(r["id"]),
@@ -472,6 +545,11 @@ def build_collections_xlsx_workbook(
             sanitize_excel_value(r["payer_reference"] or ""),
             sanitize_excel_value(r["receipt_number"] or ""),
             sanitize_excel_value(r["receipt_status"] or ""),
+            sanitize_excel_value(r.get("refund_status") or ""),
+            sanitize_excel_value(r.get("refund_amount_ngn") or ""),
+            sanitize_excel_value(refund_reason),
+            sanitize_excel_value(r.get("refund_reference") or ""),
+            refunded_at,
         ]
         answers = r.get("responses") or {}
         for fid, _ in form_field_defs:
@@ -541,6 +619,7 @@ async def list_payer_collection_history(
     hist_ids = [h.id for h, _, _ in hist_rows]
     receipts_by_intent: dict[UUID, SiteCollectionReceipt] = {}
     receipts_by_hist: dict[UUID, SiteCollectionReceipt] = {}
+    refunded_intent_ids: set[UUID] = set()
     if intent_ids:
         for r in (
             await db.execute(
@@ -551,6 +630,16 @@ async def list_payer_collection_history(
         ).scalars().all():
             if r.payment_intent_id:
                 receipts_by_intent[r.payment_intent_id] = r
+        for row in (
+            await db.execute(
+                select(Refund.payment_intent_id).where(
+                    Refund.payment_intent_id.in_(intent_ids),
+                    Refund.status == RefundStatus.COMPLETED.value,
+                )
+            )
+        ).all():
+            if row[0] is not None:
+                refunded_intent_ids.add(row[0])
     if hist_ids:
         for r in (
             await db.execute(
@@ -565,9 +654,11 @@ async def list_payer_collection_history(
     items: list[dict[str, Any]] = []
     for sub, collection, site, intent in sub_rows:
         receipt = receipts_by_intent.get(intent.id) if intent else None
-        norm = _derive_online_status(intent, False)
+        norm = _derive_online_status(intent, bool(intent and intent.id in refunded_intent_ids))
         if norm == "paid":
             next_action = {"type": "download_receipt", "label": "View Receipt"} if receipt else None
+        elif norm == "refunded":
+            next_action = None
         elif norm == "pending" and intent is not None:
             next_action = {"type": "pay", "label": "Complete Payment", "href": f"/pay/{intent.id}"}
         else:
@@ -591,6 +682,7 @@ async def list_payer_collection_history(
                 "status": norm,
                 "status_label": {
                     "paid": "Online payment confirmed",
+                    "refunded": "Payment refunded",
                     "pending": "Awaiting payment",
                     "cancelled": "Payment cancelled",
                     "expired": "Payment window expired",
