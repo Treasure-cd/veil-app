@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useConnection, useWallet } from '@solana/wallet-adapter-react'
+import { useWalletModal } from '@solana/wallet-adapter-react-ui'
 import {
   PublicKey,
   TransactionMessage,
@@ -13,6 +14,7 @@ import {
   Plus,
   ShieldCheck,
   Vault,
+  Wallet,
   XCircle,
 } from '@phosphor-icons/react'
 import { Button } from '../../../components/ui/Button'
@@ -46,9 +48,9 @@ import {
 } from './client'
 import {
   getMyPrivyExecWallet,
-  getPrivyMultisigStatus,
   provisionPrivyExecWallet,
   signAndSendWithPrivyExecWallet,
+  usePrivyMultisigStatus,
   type PrivyExecWalletInfo,
 } from './privyExecClient'
 
@@ -93,6 +95,7 @@ function formatAtomic(amount: bigint, decimals: number): string {
 export default function TreasuryPage() {
   const { connection } = useConnection()
   const { publicKey, sendTransaction } = useWallet()
+  const { setVisible: setWalletModalVisible } = useWalletModal()
 
   const enabled = isOnChainTreasuryEnabled()
   const [sites, setSites] = useState<SiteSummary[]>([])
@@ -123,28 +126,31 @@ export default function TreasuryPage() {
   const [copiedVault, setCopiedVault] = useState(false)
 
   // Optional Privy embedded wallet for non-wallet Site Execs
-  const [privyEnabled, setPrivyEnabled] = useState(false)
+  const { loaded: privyStatusLoaded, enabled: privyEnabled } = usePrivyMultisigStatus()
   const [privyWallet, setPrivyWallet] = useState<PrivyExecWalletInfo | null>(null)
   const [privyProvisioning, setPrivyProvisioning] = useState(false)
   const [signerMode, setSignerMode] = useState<'browser' | 'privy'>('browser')
   const [copiedPrivyAddr, setCopiedPrivyAddr] = useState(false)
 
   const privyPublicKey = useMemo(
-    () => (privyWallet ? new PublicKey(privyWallet.address) : null),
-    [privyWallet],
+    () => (privyEnabled && privyWallet ? new PublicKey(privyWallet.address) : null),
+    [privyEnabled, privyWallet],
   )
   const usingPrivySigner = Boolean(
-    privyPublicKey && (signerMode === 'privy' || !publicKey),
+    privyEnabled && privyPublicKey && (signerMode === 'privy' || !publicKey),
   )
   const activeSignerKey = usingPrivySigner ? privyPublicKey : publicKey
+  const walletRequiredGate = privyStatusLoaded && !privyEnabled && !publicKey
 
   useEffect(() => {
+    if (!privyEnabled) {
+      setPrivyWallet(null)
+      setSignerMode('browser')
+      return
+    }
     let active = true
-    void getPrivyMultisigStatus()
-      .then(async (status) => {
-        if (!active || !status.enabled) return
-        setPrivyEnabled(true)
-        const existing = await getMyPrivyExecWallet().catch(() => null)
+    void getMyPrivyExecWallet()
+      .then((existing) => {
         if (!active) return
         if (existing) {
           setPrivyWallet(existing)
@@ -155,7 +161,7 @@ export default function TreasuryPage() {
     return () => {
       active = false
     }
-  }, [publicKey])
+  }, [privyEnabled, publicKey])
 
   useEffect(() => {
     void listSites()
@@ -255,7 +261,11 @@ export default function TreasuryPage() {
     instructions: TransactionInstruction[],
   ): Promise<string> {
     if (!activeSignerKey) {
-      throw new Error('Connect a Solana wallet or activate your Privy embedded exec wallet first.')
+      throw new Error(
+        privyEnabled
+          ? 'Connect a Solana wallet or activate your Privy embedded exec wallet first.'
+          : 'Connect a Solana wallet first.',
+      )
     }
     setBusyAction(actionLabel)
     setError(null)
@@ -308,7 +318,11 @@ export default function TreasuryPage() {
   async function handleCreateTreasury(event: FormEvent) {
     event.preventDefault()
     if (!activeSignerKey) {
-      setError('Connect a Solana wallet or activate your Privy embedded exec wallet first.')
+      setError(
+        privyEnabled
+          ? 'Connect a Solana wallet or activate your Privy embedded exec wallet first.'
+          : 'Connect a Solana wallet first.',
+      )
       return
     }
     try {
@@ -626,7 +640,34 @@ export default function TreasuryPage() {
         </section>
       )}
 
-      <section className="rounded-panel border border-primary/10 bg-surface p-5 sm:p-6">
+      {walletRequiredGate ? (
+        <section
+          data-testid="treasury-wallet-required"
+          className="flex flex-col items-center justify-center gap-4 rounded-panel border border-primary/15 bg-surface px-6 py-12 text-center"
+        >
+          <span className="grid size-12 place-items-center rounded-full bg-primary/10 text-primary">
+            <Wallet size={24} weight="duotone" />
+          </span>
+          <div className="max-w-md space-y-1.5">
+            <h2 className="text-lg font-semibold text-foreground">
+              Solana Wallet Required
+            </h2>
+            <p className="text-sm text-foreground/65">
+              Connect a Solana wallet (Phantom, Solflare, or Backpack) to create a departmental
+              treasury, deposit funds, or co-sign multisig withdrawals and refunds.
+            </p>
+          </div>
+          <Button
+            type="button"
+            leftIcon={<Wallet size={16} weight="bold" />}
+            onClick={() => setWalletModalVisible(true)}
+          >
+            Connect Solana Wallet
+          </Button>
+        </section>
+      ) : (
+        <>
+          <section className="rounded-panel border border-primary/10 bg-surface p-5 sm:p-6">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="min-w-[240px] flex-1">
             <label
@@ -1074,6 +1115,8 @@ export default function TreasuryPage() {
               </div>
             )}
           </section>
+        </>
+      )}
         </>
       )}
     </div>

@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react'
 import type { VersionedTransaction } from '@solana/web3.js'
 import { api } from '../../../services/api'
+import { isOnChainTreasuryEnabled } from '../config'
 
 export interface PrivyMultisigStatus {
   enabled: boolean
@@ -14,6 +16,18 @@ export interface PrivyExecWalletInfo {
   provider: 'privy'
 }
 
+const DISABLED_STATUS: PrivyMultisigStatus = {
+  enabled: false,
+  treasuryProgramId: null,
+  network: '',
+}
+
+let cachedStatusPromise: Promise<PrivyMultisigStatus> | null = null
+
+export function resetPrivyStatusCache(): void {
+  cachedStatusPromise = null
+}
+
 function uint8ToBase64(bytes: Uint8Array): string {
   let binary = ''
   for (let i = 0; i < bytes.length; i += 1) {
@@ -24,6 +38,40 @@ function uint8ToBase64(bytes: Uint8Array): string {
 
 export async function getPrivyMultisigStatus(): Promise<PrivyMultisigStatus> {
   return api<PrivyMultisigStatus>('/v1/multisig/privy/status')
+}
+
+/**
+ * Fetches `/v1/multisig/privy/status` once per session and gracefully degrades to
+ * `{ enabled: false }` if Privy is not configured or the endpoint is unavailable.
+ */
+export function getCachedPrivyMultisigStatus(): Promise<PrivyMultisigStatus> {
+  if (!cachedStatusPromise) {
+    cachedStatusPromise = getPrivyMultisigStatus()
+      .then((res) => (res && typeof res.enabled === 'boolean' ? res : DISABLED_STATUS))
+      .catch(() => DISABLED_STATUS)
+  }
+  return cachedStatusPromise
+}
+
+export function usePrivyMultisigStatus(): { loaded: boolean; enabled: boolean } {
+  const treasuryEnabled = isOnChainTreasuryEnabled()
+  const [state, setState] = useState<{ loaded: boolean; enabled: boolean }>({
+    loaded: !treasuryEnabled,
+    enabled: false,
+  })
+
+  useEffect(() => {
+    if (!treasuryEnabled) return
+    let active = true
+    void getCachedPrivyMultisigStatus().then((status) => {
+      if (active) setState({ loaded: true, enabled: status.enabled })
+    })
+    return () => {
+      active = false
+    }
+  }, [treasuryEnabled])
+
+  return state
 }
 
 export async function getMyPrivyExecWallet(): Promise<PrivyExecWalletInfo | null> {

@@ -97,3 +97,39 @@ def test_validate_multisig_transaction_rejects_invalid_base64():
     with pytest.raises(PrivyWalletError) as exc_info:
         validate_multisig_transaction("not-valid-base64!!!", str(exec_wallet), TREASURY_PROGRAM_ID)
     assert exc_info.value.status_code == 400
+
+
+def test_privy_endpoints_degrade_cleanly_without_privy_config(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.models.user import User
+    from app.routers.dependencies import get_current_user
+    from app.routers.privy_multisig import router as privy_router
+    from core.session import get_session
+
+    monkeypatch.setattr(settings, "PRIVY_APP_ID", None)
+    monkeypatch.setattr(settings, "PRIVY_APP_SECRET", None)
+    monkeypatch.setattr(settings, "VEIL_TREASURY_PROGRAM_ID", None)
+
+    app = FastAPI()
+    app.include_router(privy_router, prefix="/v1")
+    app.dependency_overrides[get_current_user] = lambda: User(address="whatsapp:+2348012345678")
+    app.dependency_overrides[get_session] = lambda: None
+
+    client = TestClient(app)
+
+    status_res = client.get("/v1/multisig/privy/status")
+    assert status_res.status_code == 200
+    assert status_res.json()["enabled"] is False
+    assert status_res.json()["treasuryProgramId"] is None
+
+    assert client.get("/v1/multisig/privy/wallet").status_code == 503
+    assert client.post("/v1/multisig/privy/wallet").status_code == 503
+    assert (
+        client.post(
+            "/v1/multisig/privy/sign-and-send",
+            json={"transactionBase64": "A" * 64},
+        ).status_code
+        == 503
+    )

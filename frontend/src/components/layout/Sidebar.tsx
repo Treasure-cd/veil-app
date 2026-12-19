@@ -1,10 +1,19 @@
 import { NavLink } from 'react-router'
-import { NAV_ITEMS } from './nav'
+import { useWallet } from '@solana/wallet-adapter-react'
+import { getVisibleNavItems } from './nav'
 import { motion } from 'framer-motion'
 import Logo from '../Logo'
+import { useAuth } from '../../auth/useAuth'
+import { usePrivyMultisigStatus } from '../../modules/solana-contracts/treasury/privyExecClient'
 
 export function Sidebar() {
-  const items = NAV_ITEMS
+  const { user } = useAuth()
+  const { publicKey } = useWallet()
+  const { enabled: privyEnabled } = usePrivyMultisigStatus()
+  const hasWallet = Boolean(
+    publicKey || (user && user.hasWallet !== false && !user.address?.startsWith('whatsapp:')),
+  )
+  const items = getVisibleNavItems({ hasWallet, privyEnabled })
 
   return (
     <aside className="fixed inset-y-0 left-0 hidden w-60 flex-col border-r border-primary/10 bg-surface md:flex">
