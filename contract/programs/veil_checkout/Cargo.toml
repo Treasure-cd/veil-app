@@ -1,0 +1,21 @@
+[package]
+name = "veil_checkout"
+version = "0.1.0"
+description = "Modular atomic payment checkout and fee-split router for Veil"
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "veil_checkout"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+
+[dependencies]
+anchor-lang = "1.1.2"
+anchor-spl = "1.1.2"

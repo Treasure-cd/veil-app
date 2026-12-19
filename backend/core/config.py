@@ -130,6 +130,10 @@ class Settings(BaseSettings):
     TELLER_TESSERACT_CMD: str | None = Field(default=None)
     RESEND_API_KEY: str | None = Field(default=None)
     EMAIL_FROM: str = Field(default="Veil <noreply@yourveil.xyz>")
+    PRIVY_APP_ID: str | None = Field(default=None)
+    PRIVY_APP_SECRET: str | None = Field(default=None)
+    PRIVY_API_BASE_URL: str = Field(default="https://api.privy.io/v1")
+    VEIL_TREASURY_PROGRAM_ID: str | None = Field(default=None)
 
     @field_validator("WHATSAPP_PAYMENT_METHODS", mode="before")
     @classmethod

@@ -57,6 +57,15 @@ import {
   solanaExplorerTxUrl,
 } from '../lib/network'
 import { payPrivateInvoice } from '../lib/umbra'
+import {
+  CONTRACTS_CONFIG,
+  OnChainReceiptBadge,
+  TestnetBanner,
+  buildCheckoutSolInstruction,
+  buildCheckoutSplInstructions,
+  computeFeeAmount,
+  isOnChainCheckoutEnabled,
+} from '../modules/solana-contracts'
 
 const PAJ_TOKENS = ['USDC', 'SOL', 'USDT', 'USDG'] as const
 const TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')
@@ -595,6 +604,8 @@ export default function Checkout() {
         const payerSolLamports = BigInt(await connection.getBalance(publicKey, 'confirmed'))
         let needsDestinationAta = false
         let tokenProgramId = TOKEN_PROGRAM_ID
+        let extraSolRequiredLamports = 0n
+        const useOnChainCheckout = isOnChainCheckoutEnabled() && !activeOrder
 
         if (payMint === SOL_MINT) {
           if (payerSolLamports < amount) {
@@ -614,13 +625,25 @@ export default function Checkout() {
               )
             }
           }
-          instructions.push(
-            SystemProgram.transfer({
-              fromPubkey: publicKey,
-              toPubkey: recipient,
-              lamports: Number(amount),
-            }),
-          )
+          if (useOnChainCheckout) {
+            const built = await buildCheckoutSolInstruction({
+              intentId: invoice.id,
+              payer: publicKey,
+              recipient,
+              amount,
+            })
+            const receiptRent = BigInt(await connection.getMinimumBalanceForRentExemption(193, 'confirmed'))
+            extraSolRequiredLamports += receiptRent + built.feeAmount
+            instructions.push(built.instruction)
+          } else {
+            instructions.push(
+              SystemProgram.transfer({
+                fromPubkey: publicKey,
+                toPubkey: recipient,
+                lamports: Number(amount),
+              }),
+            )
+          }
         } else {
           const mint = new PublicKey(payMint)
           const mintAccount = await connection.getAccountInfo(mint, 'confirmed')
@@ -689,13 +712,19 @@ export default function Checkout() {
             address: item.pubkey,
             amount: BigInt(item.account.data.parsed.info.tokenAmount.amount as string),
           }))
+          const requiredTokenAmount =
+            amount +
+            (useOnChainCheckout && CONTRACTS_CONFIG.feeWallet
+              ? computeFeeAmount(amount, CONTRACTS_CONFIG.feeBps)
+              : 0n)
           const sourceAccount =
-            payerAccounts.find(({ address, amount: balance }) => address.equals(payerAta) && balance >= amount) ??
-            payerAccounts.find(({ amount: balance }) => balance >= amount)
+            payerAccounts.find(
+              ({ address, amount: balance }) => address.equals(payerAta) && balance >= requiredTokenAmount,
+            ) ?? payerAccounts.find(({ amount: balance }) => balance >= requiredTokenAmount)
           if (!sourceAccount) {
             const available = payerAccounts.reduce((total, account) => total + account.amount, 0n)
             throw new Error(
-              `Your wallet has ${formatAmount(available.toString(), payDecimals)} ${paySymbol} on ${NETWORK_LABEL[NETWORK]}, but this payment needs ${formatAmount(amount.toString(), payDecimals)} ${paySymbol}.`,
+              `Your wallet has ${formatAmount(available.toString(), payDecimals)} ${paySymbol} on ${NETWORK_LABEL[NETWORK]}, but this payment needs ${formatAmount(requiredTokenAmount.toString(), payDecimals)} ${paySymbol}.`,
             )
           }
           const source = sourceAccount.address
@@ -713,17 +742,38 @@ export default function Checkout() {
               ),
             )
           }
-          instructions.push(
-            transferCheckedInstruction(
-              source,
-              destination,
+          if (useOnChainCheckout) {
+            const built = await buildCheckoutSplInstructions({
+              intentId: invoice.id,
+              payer: publicKey,
+              recipient,
               mint,
-              publicKey,
-              amount,
-              payDecimals,
+              payerTokenAccount: source,
+              recipientTokenAccount: destination,
               tokenProgramId,
-            ),
-          )
+              amount,
+              connection,
+            })
+            const receiptRent = BigInt(await connection.getMinimumBalanceForRentExemption(193, 'confirmed'))
+            extraSolRequiredLamports += receiptRent
+            if (built.createdFeeAta) {
+              const ataSpace = tokenProgramId.equals(TOKEN_2022_PROGRAM_ID) ? 182 : 165
+              extraSolRequiredLamports += BigInt(await connection.getMinimumBalanceForRentExemption(ataSpace, 'confirmed'))
+            }
+            instructions.push(...built.instructions)
+          } else {
+            instructions.push(
+              transferCheckedInstruction(
+                source,
+                destination,
+                mint,
+                publicKey,
+                amount,
+                payDecimals,
+                tokenProgramId,
+              ),
+            )
+          }
         }
 
         instructions.push(
@@ -756,7 +806,8 @@ export default function Checkout() {
           const ataSpace = tokenProgramId.equals(TOKEN_2022_PROGRAM_ID) ? 182 : 165
           ataRentLamports = BigInt(await connection.getMinimumBalanceForRentExemption(ataSpace, 'confirmed'))
         }
-        const requiredSolLamports = (payMint === SOL_MINT ? amount : 0n) + feeLamports + ataRentLamports
+        const requiredSolLamports =
+          (payMint === SOL_MINT ? amount : 0n) + feeLamports + ataRentLamports + extraSolRequiredLamports
         if (payerSolLamports < requiredSolLamports) {
           if (payerSolLamports === 0n) {
             throw new Error(
@@ -932,6 +983,7 @@ export default function Checkout() {
         <p className="mt-2 text-sm text-foreground/65">
           <Money amountNgn={invoice.amount_ngn} tokenAmount={headerTokenAmount} token={headerTokenSymbol} className="inline-flex align-middle" /> paid for “{invoice.memo || 'Payment request'}”.
         </p>
+        <OnChainReceiptBadge intentId={invoice.id} refreshKey={confirmedSignature ?? invoice.fundSignature} />
         {paidByFiat && invoice.fiatCheckout && (
           <div className="mt-5 rounded-card border border-emerald-200 bg-emerald-50 px-4 py-3 text-left text-xs text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-950/45 dark:text-emerald-200">
             <p className="font-semibold">Settled via NGN bank transfer</p>
@@ -1543,7 +1595,16 @@ export default function Checkout() {
 
 function CheckoutFrame({ children }: { children: ReactNode }) {
   return (
-    <main className="flex min-h-[calc(100dvh-4rem)] items-center justify-center bg-background px-4 py-10">
+    <main className="flex min-h-[calc(100dvh-4rem)] flex-col items-center justify-center gap-4 bg-background px-4 py-10">
+      <TestnetBanner
+        surface={
+          isOnChainCheckoutEnabled()
+            ? 'Veil On-Chain Checkout Router'
+            : 'Veil Solana Checkout'
+        }
+        programId={CONTRACTS_CONFIG.checkoutProgramId?.toBase58()}
+        className="w-full max-w-md text-left"
+      />
       <section className="w-full max-w-md rounded-panel border border-primary/10 bg-surface p-6 text-center shadow-veil-md sm:p-8">
         {children}
       </section>
