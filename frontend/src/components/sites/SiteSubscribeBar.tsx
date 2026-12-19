@@ -176,7 +176,11 @@ export function SiteSubscribeBar({
               )}
             </div>
             <p className="mt-1 text-xs text-neutral-600 sm:text-sm">
-              Choose your category below to receive instant WhatsApp (default) or email alerts — signed-in subscribers also see their category’s collections first.
+              Choose your category below to receive instant WhatsApp (default) or email alerts — signed-in subscribers also see their category’s collections first. You can also message Veil on WhatsApp with{' '}
+              <code className="rounded bg-neutral-100 px-1.5 py-0.5 font-mono text-[11px] text-neutral-800">
+                subscribe {siteSlug}
+              </code>
+              .
             </p>
           </div>
 

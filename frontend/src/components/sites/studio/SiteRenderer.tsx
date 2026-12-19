@@ -22,6 +22,7 @@ import type {
   PublicSiteCategory,
   PublicSiteCollection,
 } from '../../../services/sites'
+import { PoweredByVeilFooter } from '../PoweredByVeilFooter'
 import {
   buttonRadiusClass,
   containerMaxWidthClass,
@@ -733,6 +734,9 @@ export function SiteRenderer({
           </div>
         </section>
       </main>
+      {interactivePreview && (
+        <PoweredByVeilFooter interactivePreview surfaceBg={surfaceBg} />
+      )}
     </div>
   )
 }

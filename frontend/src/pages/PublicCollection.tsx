@@ -14,6 +14,7 @@ import {
   Receipt,
   Tag,
 } from '@phosphor-icons/react'
+import { PoweredByVeilFooter } from '../components/sites/PoweredByVeilFooter'
 import {
   clearPendingCollectionCheckout,
   inferFieldAutocomplete,
@@ -64,35 +65,11 @@ function PublicCollectionFooter({
   showBackToSite: boolean
 }) {
   return (
-    <footer className="mt-auto px-4 py-6 text-center" aria-label="Collection footer">
-      <div className="mx-auto flex max-w-xl flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-neutral-500">
-        {showBackToSite && siteSlug && (
-          <>
-            <Link
-              to={`/${siteSlug}`}
-              className="inline-flex items-center gap-1 font-medium text-neutral-700 transition-colors hover:text-neutral-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
-            >
-              <ArrowLeft size={13} aria-hidden="true" />
-              Back to {siteName || 'organization page'}
-            </Link>
-            <span aria-hidden="true" className="text-neutral-300">·</span>
-          </>
-        )}
-        <Link
-          to="/my-collections"
-          className="font-medium text-neutral-700 transition-colors hover:text-neutral-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
-        >
-          Track payments & receipts
-        </Link>
-        <span aria-hidden="true" className="text-neutral-300">·</span>
-        <a
-          href="https://veil.xyz"
-          className="text-neutral-500 transition-colors hover:text-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
-        >
-          Powered by Veil
-        </a>
-      </div>
-    </footer>
+    <PoweredByVeilFooter
+      backToSiteSlug={showBackToSite ? siteSlug : undefined}
+      backToSiteName={siteName}
+      surfaceBg="transparent"
+    />
   )
 }
 
@@ -568,7 +545,7 @@ export default function PublicCollectionPage() {
               <form onSubmit={(event) => void handleSubmit(event)} className="mt-6 space-y-4">
                 {!hasForm ? (
                   <div className="rounded-lg border border-emerald-200/80 bg-emerald-50/70 px-4 py-3 text-xs leading-relaxed text-emerald-950">
-                    <p className="font-semibold">Quick checkout — no form required</p>
+                    <p className="font-semibold">Quick checkout: no form required</p>
                     <p className="mt-0.5 text-emerald-900/85">
                       Continue below to generate a dedicated Naira bank transfer account or pay with a Solana wallet.
                     </p>
@@ -685,7 +662,7 @@ export default function PublicCollectionPage() {
               ) : (
                 <form onSubmit={(event) => void handleHistoricalSubmit(event)} className="space-y-4">
                   <label className="block text-sm font-medium">
-                    Upload teller / bank receipt (PNG, JPEG, WEBP, or PDF — max 2 MB) <span aria-hidden="true">*</span>
+                    Upload teller / bank receipt (PNG, JPEG, WEBP, or PDF; max 2 MB) <span aria-hidden="true">*</span>
                     <div className="mt-1.5 flex items-center gap-3 rounded-md border border-dashed border-neutral-300 bg-neutral-50 px-3 py-3">
                       <FileArrowUp size={20} className="shrink-0 text-neutral-500" aria-hidden="true" />
                       <input

@@ -1,0 +1,20 @@
+# Governance, CI & release rules
+/.github/                      @Treasure-cd @Penivera
+/LICENSE                       @Treasure-cd @Penivera
+
+# Backend core config, session/auth, routers, models & services
+/backend/core/                 @Treasure-cd @Penivera
+/backend/app/routers/          @Treasure-cd @Penivera
+/backend/app/models/           @Treasure-cd @Penivera
+/backend/app/services/         @Treasure-cd @Penivera
+/backend/app/workers/          @Treasure-cd @Penivera
+
+# Database schema & migrations
+/backend/alembic/              @Treasure-cd @Penivera
+/backend/alembic.ini           @Treasure-cd @Penivera
+
+# On-chain contracts (settlement / escrow)
+/contract/                     @Treasure-cd @Penivera
+
+# Admin portal (ops, audit & privileged controls)
+/admin/                        @Treasure-cd @Penivera
