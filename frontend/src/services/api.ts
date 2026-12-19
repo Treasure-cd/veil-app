@@ -1,3 +1,5 @@
+import { loadSession } from '../auth/auth.storage'
+
 const BASE_URL = (process.env.API_URL || 'http://localhost:8000').replace(/\/+$/, '')
 
 export class ApiError extends Error {
@@ -15,9 +17,10 @@ interface ApiConfig {
   onUnauthorized: () => void
 }
 
-// The AuthProvider plugs itself in here, so this file never imports from features/auth.
+// Default to persisted Veil session so public site/collection routes also recognize
+// signed-in users without mounting wallet adapters; AuthProvider overrides this in-app.
 let config: ApiConfig = {
-  getToken: () => null,
+  getToken: () => loadSession()?.token ?? null,
   onUnauthorized: () => {},
 }
 

@@ -3,6 +3,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -314,6 +315,18 @@ async def _create_collection_checkout_for_whatsapp(
         commit=False,
     )
     submission.payment_intent_id = intent.id
+    invite_id_raw = context.get("invite_id")
+    if invite_id_raw:
+        try:
+            from app.models.site_collection import SiteCollectionInvite
+
+            wa_invite = await db.get(SiteCollectionInvite, UUID(invite_id_raw))
+            if wa_invite is not None and wa_invite.status != "revoked":
+                wa_invite.submission_id = submission.id
+                wa_invite.updated_at = utc_now()
+                db.add(wa_invite)
+        except ValueError:
+            pass
     context["submission_id"] = str(submission.id)
     context["payment_intent_id"] = str(intent.id)
     session.state = "collection_checkout_created"
@@ -415,6 +428,7 @@ async def _handle_browse_sites(db: AsyncSession) -> WhatsAppReply:
             .where(
                 SiteCollection.site_id.in_(site_ids),
                 SiteCollection.status == "published",
+                SiteCollection.visibility == "public",
             )
             .group_by(SiteCollection.site_id)
         )
@@ -452,6 +466,7 @@ async def _handle_view_site(
             .where(
                 SiteCollection.site_id == site.id,
                 SiteCollection.status == "published",
+                SiteCollection.visibility == "public",
             )
             .order_by(desc(SiteCollection.published_at), desc(SiteCollection.created_at))
             .limit(9)
@@ -869,6 +884,25 @@ async def handle_whatsapp_collection_message(
     target = await resolve_collection_target(db, body, button_id=button_id)
     if target is not None:
         site, collection = target
+        invite_tok: str | None = None
+        access_tok: str | None = None
+        url_match = re.search(r"https?://[^\s]+", body or "")
+        if url_match:
+            qs = parse_qs(urlsplit(url_match.group(0)).query)
+            invite_tok = (qs.get("invite") or [None])[0]
+            access_tok = (qs.get("access") or [None])[0]
+        try:
+            _, matched_invite = await collection_service.authorize_collection_access(
+                db,
+                site=site,
+                collection=collection,
+                current_user=linked_user,
+                phone_e164=phone,
+                invite_token=invite_tok,
+                access_token=access_tok,
+            )
+        except HTTPException as exc:
+            return WhatsAppReply(f"🔒 {exc.detail}")
         if session:
             await db.delete(session)
             await db.flush()
@@ -881,6 +915,7 @@ async def handle_whatsapp_collection_message(
         ctx = {
             "site_id": str(site.id),
             "collection_id": str(collection.id),
+            "invite_id": str(matched_invite.id) if matched_invite else None,
             "field_index": 0,
             "answers": answers,
             "editing_index": None,

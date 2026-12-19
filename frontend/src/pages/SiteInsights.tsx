@@ -3,6 +3,10 @@ import { Link, useParams } from 'react-router'
 import { ArrowLeft, ArrowsClockwise, Bank, DownloadSimple, TrendUp } from '@phosphor-icons/react'
 import { Button } from '../components/ui/Button'
 import {
+  CollectionRefundModal,
+  type RefundTargetSubmission,
+} from '../components/sites/CollectionRefundModal'
+import {
   downloadCollectionReportXlsx,
   downloadSiteReceiptPdf,
   getCollectionReport,
@@ -50,11 +54,14 @@ export default function SiteInsights() {
   const [collectionFilter, setCollectionFilter] = useState('all')
   const [statusFilter, setStatusFilter] = useState('all')
   const [routeFilter, setRouteFilter] = useState('all')
+  const [includeRefunded, setIncludeRefunded] = useState(true)
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
   const [searchQ, setSearchQ] = useState('')
   const [page, setPage] = useState(1)
   const [expandedRow, setExpandedRow] = useState<string | null>(null)
+  const [refundTarget, setRefundTarget] = useState<RefundTargetSubmission | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
 
   const [loading, setLoading] = useState(true)
   const [exporting, setExporting] = useState(false)
@@ -64,6 +71,7 @@ export default function SiteInsights() {
     collection_id: collectionFilter,
     status_filter: statusFilter,
     route_filter: routeFilter,
+    include_refunded: includeRefunded,
     start_date: startDate || undefined,
     end_date: endDate || undefined,
     search_q: searchQ || undefined,
@@ -93,6 +101,7 @@ export default function SiteInsights() {
         collection_id: collectionFilter,
         status_filter: statusFilter,
         route_filter: routeFilter,
+        include_refunded: includeRefunded,
         start_date: startDate || undefined,
         end_date: endDate || undefined,
         search_q: searchQ || undefined,
@@ -103,7 +112,7 @@ export default function SiteInsights() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load collection report.')
     }
-  }, [siteId, collectionFilter, statusFilter, routeFilter, startDate, endDate, searchQ, page])
+  }, [siteId, collectionFilter, statusFilter, routeFilter, includeRefunded, startDate, endDate, searchQ, page])
 
   useEffect(() => {
     void loadBase()
@@ -176,15 +185,34 @@ export default function SiteInsights() {
             Authoritative online inflows, historical teller review metrics, and filtered Excel exports. OCR candidates are never counted as paid revenue.
           </p>
         </div>
-        <Button
-          variant="secondary"
-          loading={exporting}
-          leftIcon={<DownloadSimple size={17} />}
-          onClick={() => void exportFilteredWorkbook()}
-        >
-          Export Filtered Excel (.xlsx)
-        </Button>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-2 rounded-card border border-primary/15 bg-surface px-3 py-2 text-xs font-medium text-foreground/80">
+            <input
+              type="checkbox"
+              checked={includeRefunded}
+              onChange={(e) => {
+                setIncludeRefunded(e.target.checked)
+                setPage(1)
+              }}
+            />
+            Include refunded in sheet
+          </label>
+          <Button
+            variant="secondary"
+            loading={exporting}
+            leftIcon={<DownloadSimple size={17} />}
+            onClick={() => void exportFilteredWorkbook()}
+          >
+            Export Filtered Excel (.xlsx)
+          </Button>
+        </div>
       </header>
+
+      {notice && (
+        <p role="status" className="rounded-card border border-emerald-500/30 bg-emerald-500/5 px-4 py-2.5 text-sm text-emerald-800 dark:text-emerald-200">
+          {notice}
+        </p>
+      )}
 
       <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <div className="rounded-panel border border-primary/10 bg-surface p-5">
@@ -442,6 +470,27 @@ export default function SiteInsights() {
                             {expandedRow === row.id ? 'Hide answers' : 'Answers'}
                           </button>
                         )}
+                        {row.record_type === 'online_checkout' &&
+                          row.status === 'paid' &&
+                          !row.refund_status && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRefundTarget({
+                                  siteId,
+                                  collectionId: row.collection_id,
+                                  collectionName: row.collection_name,
+                                  submissionId: row.id,
+                                  payerLabel: row.payer_name || row.payer_email || 'Guest',
+                                  amountNgn: row.amount_ngn,
+                                  paidVia: row.route,
+                                })
+                              }
+                              className="font-medium text-primary hover:underline"
+                            >
+                              Refund
+                            </button>
+                          )}
                         {row.receipt_id && (
                           <button
                             type="button"
@@ -463,6 +512,14 @@ export default function SiteInsights() {
                               <strong className="text-foreground/70">{k}:</strong> {String(v)}
                             </span>
                           ))}
+                          {row.refund_status && (
+                            <span className="text-sky-800 dark:text-sky-300">
+                              <strong>Refund ({row.refund_status}):</strong>{' '}
+                              {row.refund_amount_ngn ? money(row.refund_amount_ngn) : ''}{' '}
+                              {row.refund_reason_note || row.refund_reason_code || ''}
+                              {row.refund_reference ? ` · Ref: ${row.refund_reference}` : ''}
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -496,6 +553,18 @@ export default function SiteInsights() {
       </section>
 
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      <CollectionRefundModal
+        target={refundTarget}
+        onClose={() => setRefundTarget(null)}
+        onCompleted={async (res) => {
+          setNotice(
+            res.submission_status === 'refunded'
+              ? 'Refund recorded and receipt revoked. You can toggle "Include refunded in sheet" before exporting.'
+              : 'FossaPay refund request queued for Veil Ops review.',
+          )
+          await Promise.all([loadBase(), loadReport()])
+        }}
+      />
     </div>
   )
 }

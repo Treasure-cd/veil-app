@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router'
-import { Bell, BellSlash, DownloadSimple, Eye, Receipt, ShieldCheck, X } from '@phosphor-icons/react'
+import { ArrowRight, Bell, BellSlash, DownloadSimple, Eye, Lock, Receipt, ShieldCheck, Tag, X } from '@phosphor-icons/react'
 import { useAuth } from '../auth/useAuth'
 import { Button } from '../components/ui/Button'
 import {
   listMySiteSubscriptions,
   unsubscribeFromSite,
+  type InvitedPrivateCollection,
   type MySiteSubscription,
 } from '../services/sites'
 import {
   downloadMyReceiptPdf,
   getMyReceiptDetail,
   listMyCollectionHistory,
+  listMyInvitedCollections,
   type PayerCollectionHistoryItem,
   type ReceiptSummary,
 } from '../services/siteCollections'
@@ -38,6 +40,7 @@ export default function MyCollections() {
   const { user, status, openAuthModal } = useAuth()
   const [items, setItems] = useState<PayerCollectionHistoryItem[]>([])
   const [subscriptions, setSubscriptions] = useState<MySiteSubscription[]>([])
+  const [invitedCollections, setInvitedCollections] = useState<InvitedPrivateCollection[]>([])
   const [unsubscribingSlug, setUnsubscribingSlug] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -49,12 +52,14 @@ export default function MyCollections() {
     setLoading(true)
     setError(null)
     try {
-      const [res, subs] = await Promise.all([
+      const [res, subs, invites] = await Promise.all([
         listMyCollectionHistory(),
         listMySiteSubscriptions().catch(() => [] as MySiteSubscription[]),
+        listMyInvitedCollections().catch(() => [] as InvitedPrivateCollection[]),
       ])
       setItems(res.items)
       setSubscriptions(subs)
+      setInvitedCollections(invites)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load your collection history.')
     } finally {
@@ -228,6 +233,58 @@ export default function MyCollections() {
         </ul>
       )}
 
+      {invitedCollections.length > 0 && (
+        <section aria-labelledby="invited-private-title" className="rounded-panel border border-violet-200 bg-violet-50/50 p-5 sm:p-6 dark:border-violet-500/30 dark:bg-violet-950/20">
+          <div className="flex items-center gap-2">
+            <Lock size={18} weight="duotone" className="text-violet-700 dark:text-violet-300" />
+            <h2 id="invited-private-title" className="text-base font-semibold text-primary">
+              Private collection invitations
+            </h2>
+            <span className="rounded-pill bg-violet-100 px-2 py-0.5 text-[11px] font-semibold text-violet-900 dark:bg-violet-500/20 dark:text-violet-200">
+              {invitedCollections.length}
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-foreground/60">
+            Site admins invited you directly to these private collections.
+          </p>
+          <ul className="mt-4 divide-y divide-primary/10">
+            {invitedCollections.map((inv) => (
+              <li key={inv.invite_id} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-medium text-primary">
+                      {inv.site_name} · {inv.name}
+                    </span>
+                    {inv.category_name && (
+                      <span className="inline-flex items-center gap-1 rounded-pill bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-900 dark:bg-sky-500/15 dark:text-sky-300">
+                        <Tag size={10} /> {inv.category_name}
+                      </span>
+                    )}
+                    <span className={`rounded-pill px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                      inv.invite_status === 'paid'
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300'
+                        : 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'
+                    }`}>
+                      {inv.invite_status}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-xs text-foreground/55">
+                    {formatNgn(inv.amount_ngn)} · {inv.has_form ? 'Form + checkout' : 'Direct checkout'}
+                  </p>
+                </div>
+                <Link
+                  to={inv.pay_path}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-sm bg-primary-action px-3 text-xs font-medium text-white hover:opacity-95"
+                >
+                  {inv.has_form ? 'Fill & pay' : 'Pay now'}
+                  <ArrowRight size={13} />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       <section aria-labelledby="subscribed-sites-title" className="rounded-panel border border-primary/10 bg-surface p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -259,6 +316,9 @@ export default function MyCollections() {
                   </Link>
                   <p className="text-xs text-foreground/55">
                     /{sub.site_slug} · Alerts via {sub.channel}
+                    {sub.categories && sub.categories.length > 0
+                      ? ` · Categories: ${sub.categories.map((c) => c.name).join(', ')}`
+                      : ' · All categories'}
                   </p>
                 </div>
                 <Button

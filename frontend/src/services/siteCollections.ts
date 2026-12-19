@@ -1,6 +1,38 @@
+import type { InvitedPrivateCollection } from './sites'
 import { api, apiRawFetch } from './api'
 
 export type CollectionFieldType = 'text' | 'email' | 'number' | 'select' | 'checkbox'
+export type CollectionVisibility = 'public' | 'private'
+export type CollectionAccessMode = 'public' | 'restricted' | 'link'
+
+export interface SiteCategoryItem {
+  id: string
+  site_id: string
+  name: string
+  slug: string
+  description: string | null
+  sort_order: number
+  collection_count?: number
+  created_at: string
+  updated_at: string
+}
+
+export interface CollectionInvite {
+  id: string
+  collection_id: string
+  invitee_name: string | null
+  invitee_email: string | null
+  invitee_phone_e164: string | null
+  invitee_wallet: string | null
+  has_account: boolean
+  invite_token: string
+  invite_path: string
+  status: 'invited' | 'paid' | 'revoked' | string
+  payment_status: string | null
+  notified_at: string | null
+  paid_at: string | null
+  created_at: string
+}
 
 export interface CollectionFormField {
   id: string
@@ -13,12 +45,19 @@ export interface CollectionFormField {
 export interface SiteCollection {
   id: string
   site_id: string
+  category_id?: string | null
+  category_name?: string | null
+  category_slug?: string | null
   name: string
   slug: string
   description: string | null
   amount_ngn: number
   fee_bearer: 'customer' | 'merchant'
   historical_teller_enabled: boolean
+  visibility: CollectionVisibility
+  access_mode: CollectionAccessMode
+  share_token?: string | null
+  invite_count?: number
   form_fields: CollectionFormField[]
   status: 'draft' | 'published'
   created_at: string
@@ -36,6 +75,14 @@ export interface PublicCollection {
   description: string | null
   amount_ngn: number
   fee_bearer: 'customer' | 'merchant'
+  category_id?: string | null
+  category_name?: string | null
+  category_slug?: string | null
+  visibility?: CollectionVisibility
+  access_mode?: CollectionAccessMode
+  access_via?: 'public' | 'invite' | 'share_link' | 'site_admin' | string
+  invitee_name?: string | null
+  invitee_email?: string | null
   historical_teller_enabled: boolean
   online_checkout_ready: boolean
   form_fields: CollectionFormField[]
@@ -45,8 +92,50 @@ export interface CollectionSubmission {
   id: string
   payment_intent_id: string | null
   payment_status: string
+  raw_payment_status?: string
+  payer_name?: string | null
+  payer_email?: string | null
+  amount_ngn?: number
+  paid_via?: string | null
+  refund_id?: string | null
+  refund_status?: string | null
+  refund_rail?: string | null
+  refund_amount_ngn?: string | null
+  refund_reason_code?: string | null
+  refund_reason_note?: string | null
+  refund_reference?: string | null
+  refunded_at?: string | null
   responses: Record<string, string | boolean>
   created_at: string
+}
+
+export type SiteCollectionRefundRail = 'external_manual' | 'onchain_verified' | 'fossapay_payout'
+
+export interface SiteCollectionRefundPayload {
+  rail: SiteCollectionRefundRail
+  reason_code: string
+  reason_note: string
+  amount_ngn?: number
+  destination_bank_code?: string
+  destination_bank_name?: string
+  destination_account_number?: string
+  destination_account_name?: string
+  destination_wallet_address?: string
+  tx_signature?: string
+  external_reference?: string
+}
+
+export interface SiteCollectionRefundResponse {
+  refund: {
+    id: string
+    rail: string
+    status: string
+    amountNgn: string | null
+    reasonCode: string
+    reasonNote: string
+    requiresDualApproval: boolean
+  }
+  submission_status: 'refunded' | 'refund_requested'
 }
 
 export interface SiteFossaPayWallet {
@@ -204,6 +293,14 @@ export interface CollectionReportRow {
   receipt_id: string | null
   receipt_number: string | null
   receipt_status: string | null
+  refund_id?: string | null
+  refund_status?: string | null
+  refund_rail?: string | null
+  refund_amount_ngn?: string | null
+  refund_reason_code?: string | null
+  refund_reason_note?: string | null
+  refund_reference?: string | null
+  refunded_at?: string | null
   responses: Record<string, string | boolean>
   submitted_at: string
   paid_at: string | null
@@ -218,6 +315,7 @@ export interface CollectionReportResponse {
     pending_count: number
     failed_or_cancelled_count: number
     refunded_count: number
+    refunded_ngn?: string
     historical_review_count: number
     historical_approved_count: number
     historical_approved_ngn: string
@@ -234,6 +332,7 @@ export interface CollectionReportFilters {
   collection_id?: string
   status_filter?: string
   route_filter?: string
+  include_refunded?: boolean
   start_date?: string
   end_date?: string
   search_q?: string
@@ -279,6 +378,7 @@ function reportQueryParams(filters: CollectionReportFilters): string {
   if (filters.collection_id && filters.collection_id !== 'all') params.set('collection_id', filters.collection_id)
   if (filters.status_filter && filters.status_filter !== 'all') params.set('status_filter', filters.status_filter)
   if (filters.route_filter && filters.route_filter !== 'all') params.set('route_filter', filters.route_filter)
+  if (filters.include_refunded !== undefined) params.set('include_refunded', String(filters.include_refunded))
   if (filters.start_date) params.set('start_date', filters.start_date)
   if (filters.end_date) params.set('end_date', filters.end_date)
   if (filters.search_q?.trim()) params.set('search_q', filters.search_q.trim())
@@ -287,6 +387,34 @@ function reportQueryParams(filters: CollectionReportFilters): string {
   const q = params.toString()
   return q ? `?${q}` : ''
 }
+
+// --- Site Categories ---
+export const listSiteCategories = (siteId: string) =>
+  api<SiteCategoryItem[]>(`/v1/sites/${siteId}/categories`)
+
+export const createSiteCategory = (
+  siteId: string,
+  payload: { name: string; description?: string; sort_order?: number },
+) =>
+  api<SiteCategoryItem>(`/v1/sites/${siteId}/categories`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+
+export const updateSiteCategory = (
+  siteId: string,
+  categoryId: string,
+  payload: { name?: string; description?: string; sort_order?: number },
+) =>
+  api<SiteCategoryItem>(`/v1/sites/${siteId}/categories/${categoryId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+
+export const deleteSiteCategory = (siteId: string, categoryId: string) =>
+  api<{ ok: boolean }>(`/v1/sites/${siteId}/categories/${categoryId}`, {
+    method: 'DELETE',
+  })
 
 export const listSiteCollections = (siteId: string) =>
   api<SiteCollection[]>(`/v1/sites/${siteId}/collections`)
@@ -316,6 +444,9 @@ export const createSiteCollection = (
     form_fields: CollectionFormField[]
     fee_bearer?: 'customer' | 'merchant'
     historical_teller_enabled?: boolean
+    category_id?: string | null
+    visibility?: CollectionVisibility
+    access_mode?: CollectionAccessMode
   },
 ) =>
   api<SiteCollection>(`/v1/sites/${siteId}/collections`, {
@@ -332,11 +463,55 @@ export const updateSiteCollection = (
     amount_ngn: number
     fee_bearer: 'customer' | 'merchant'
     historical_teller_enabled: boolean
+    category_id: string | null
+    visibility: CollectionVisibility
+    access_mode: CollectionAccessMode
   }>,
 ) =>
   api<SiteCollection>(`/v1/sites/${siteId}/collections/${collectionId}`, {
     method: 'PATCH',
     body: JSON.stringify(payload),
+  })
+
+export const rotateCollectionShareLink = (siteId: string, collectionId: string) =>
+  api<SiteCollection>(`/v1/sites/${siteId}/collections/${collectionId}/rotate-share-link`, {
+    method: 'POST',
+  })
+
+export const listCollectionInvites = (siteId: string, collectionId: string) =>
+  api<CollectionInvite[]>(`/v1/sites/${siteId}/collections/${collectionId}/invites`)
+
+export const createCollectionInvites = (
+  siteId: string,
+  collectionId: string,
+  payload: {
+    recipients?: string[]
+    name?: string
+    email?: string
+    phone_e164?: string
+    wallet?: string
+    send_notification?: boolean
+  },
+) =>
+  api<{
+    invites: CollectionInvite[]
+    notification: { total: number; whatsapp_sent: number; email_sent: number; failed: number }
+  }>(`/v1/sites/${siteId}/collections/${collectionId}/invites`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+
+export const resendCollectionInvite = (siteId: string, collectionId: string, inviteId: string) =>
+  api<{
+    invite: CollectionInvite
+    notification: { total: number; whatsapp_sent: number; email_sent: number; failed: number }
+  }>(`/v1/sites/${siteId}/collections/${collectionId}/invites/${inviteId}/resend`, {
+    method: 'POST',
+  })
+
+export const revokeCollectionInvite = (siteId: string, collectionId: string, inviteId: string) =>
+  api<CollectionInvite>(`/v1/sites/${siteId}/collections/${collectionId}/invites/${inviteId}`, {
+    method: 'DELETE',
   })
 
 export const publishSiteCollection = (siteId: string, collectionId: string) =>
@@ -481,22 +656,39 @@ export async function downloadSiteReceiptPdf(siteId: string, receiptId: string, 
   triggerBlobDownload(await res.blob(), filename)
 }
 
-// --- Public Collection Checkout & Historical Backfill ---
-export const getPublicCollection = (siteSlug: string, collectionSlug: string) =>
+function accessQueryString(opts?: { invite?: string | null; access?: string | null }): string {
+  const params = new URLSearchParams()
+  if (opts?.invite) params.set('invite', opts.invite)
+  if (opts?.access) params.set('access', opts.access)
+  const q = params.toString()
+  return q ? `?${q}` : ''
+}
+
+// --- Public / Private Collection Checkout & Historical Backfill ---
+export const getPublicCollection = (
+  siteSlug: string,
+  collectionSlug: string,
+  opts?: { invite?: string | null; access?: string | null },
+) =>
   api<PublicCollection>(
-    `/v1/public/sites/${encodeURIComponent(siteSlug)}/collections/${encodeURIComponent(collectionSlug)}`,
+    `/v1/public/sites/${encodeURIComponent(siteSlug)}/collections/${encodeURIComponent(collectionSlug)}${accessQueryString(opts)}`,
   )
 
 export const submitPublicCollection = (
   siteSlug: string,
   collectionSlug: string,
   values: Record<string, string | boolean>,
+  opts?: { invite?: string | null; access?: string | null },
 ) =>
   api<{ payment_intent_id: string; checkout_url: string }>(
-    `/v1/public/sites/${encodeURIComponent(siteSlug)}/collections/${encodeURIComponent(collectionSlug)}/submissions`,
+    `/v1/public/sites/${encodeURIComponent(siteSlug)}/collections/${encodeURIComponent(collectionSlug)}/submissions${accessQueryString(opts)}`,
     {
       method: 'POST',
-      body: JSON.stringify({ values }),
+      body: JSON.stringify({
+        values,
+        ...(opts?.invite ? { invite_token: opts.invite } : {}),
+        ...(opts?.access ? { access_token: opts.access } : {}),
+      }),
     },
   )
 
@@ -504,9 +696,10 @@ export const submitPublicHistoricalTeller = (
   siteSlug: string,
   collectionSlug: string,
   formData: FormData,
+  opts?: { invite?: string | null; access?: string | null },
 ) =>
   api<HistoricalTellerItem>(
-    `/v1/public/sites/${encodeURIComponent(siteSlug)}/collections/${encodeURIComponent(collectionSlug)}/historical-tellers`,
+    `/v1/public/sites/${encodeURIComponent(siteSlug)}/collections/${encodeURIComponent(collectionSlug)}/historical-tellers${accessQueryString(opts)}`,
     {
       method: 'POST',
       body: formData,
@@ -517,8 +710,25 @@ export const submitPublicHistoricalTeller = (
 export const listMyCollectionHistory = () =>
   api<{ items: PayerCollectionHistoryItem[] }>('/v1/me/collections')
 
+export const listMyInvitedCollections = () =>
+  api<InvitedPrivateCollection[]>('/v1/me/invited-collections')
+
 export const getMyReceiptDetail = (receiptId: string) =>
   api<ReceiptSummary>(`/v1/me/receipts/${receiptId}`)
+
+export const refundCollectionSubmission = (
+  siteId: string,
+  collectionId: string,
+  submissionId: string,
+  payload: SiteCollectionRefundPayload,
+) =>
+  api<SiteCollectionRefundResponse>(
+    `/v1/sites/${siteId}/collections/${collectionId}/submissions/${submissionId}/refund`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  )
 
 export async function downloadMyReceiptPdf(receiptId: string, filename: string) {
   const res = await apiRawFetch(`/v1/me/receipts/${receiptId}.pdf`)

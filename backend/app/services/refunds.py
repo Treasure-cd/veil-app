@@ -23,8 +23,16 @@ from app.models.payment import (
     PajOfframpOrder,
     PaymentIntent,
 )
+from app.models.site import Site
+from app.models.site_collection import (
+    SiteCollection,
+    SiteCollectionReceipt,
+    SiteCollectionSubmission,
+)
+from app.models.user import User
 from app.services.admin_auth import record_admin_audit
 from app.services.payment import FossaPayError, FossaPayService
+from app.services.site_memberships import record_site_audit
 from app.services.trace import record_trace_event
 from core.config import settings
 
@@ -59,7 +67,10 @@ def serialize_refund(refund: Refund) -> dict[str, Any]:
         "requiresDualApproval": bool(refund.requires_dual_approval),
         "status": refund.status,
         "failureReason": refund.failure_reason,
-        "requestedByAdminId": str(refund.requested_by_admin_id),
+        "requestedByAdminId": str(refund.requested_by_admin_id) if refund.requested_by_admin_id else None,
+        "requestedByUserId": str(refund.requested_by_user_id) if refund.requested_by_user_id else None,
+        "siteId": str(refund.site_id) if refund.site_id else None,
+        "collectionSubmissionId": str(refund.collection_submission_id) if refund.collection_submission_id else None,
         "approvedByAdminId": str(refund.approved_by_admin_id) if refund.approved_by_admin_id else None,
         "executedByAdminId": str(refund.executed_by_admin_id) if refund.executed_by_admin_id else None,
         "rejectedByAdminId": str(refund.rejected_by_admin_id) if refund.rejected_by_admin_id else None,
@@ -81,6 +92,304 @@ def _extract_wallet_available_balance(wallet_data: dict[str, Any]) -> Decimal | 
             except Exception:
                 continue
     return None
+
+
+async def _revoke_collection_receipts_for_intent(
+    db: AsyncSession,
+    *,
+    payment_intent_id: UUID | None,
+    reason: str,
+) -> None:
+    """Revoke any issued site collection receipts tied to a fully refunded intent."""
+    if payment_intent_id is None:
+        return
+    receipts = (
+        await db.execute(
+            select(SiteCollectionReceipt).where(
+                SiteCollectionReceipt.payment_intent_id == payment_intent_id,
+                SiteCollectionReceipt.status == "issued",
+            )
+        )
+    ).scalars().all()
+    now = utc_now()
+    for receipt in receipts:
+        receipt.status = "revoked"
+        receipt.revoked_at = now
+        receipt.revoked_reason = reason[:255]
+        db.add(receipt)
+
+
+async def create_site_collection_refund(
+    db: AsyncSession,
+    *,
+    site: Site,
+    collection: SiteCollection,
+    submission: SiteCollectionSubmission,
+    actor: User,
+    rail: str,
+    reason_code: str,
+    reason_note: str,
+    amount_ngn: int | Decimal | None = None,
+    destination_bank_code: str | None = None,
+    destination_bank_name: str | None = None,
+    destination_account_number: str | None = None,
+    destination_account_name: str | None = None,
+    destination_wallet_address: str | None = None,
+    tx_signature: str | None = None,
+    external_reference: str | None = None,
+) -> Refund:
+    """Hybrid site-owner collection refund:
+    - external_manual / onchain_verified: immediately records completed refund & revokes receipt.
+    - fossapay_payout: queues a verified NGN bank payout refund request for Veil Admin Ops.
+    """
+    if collection.site_id != site.id or submission.collection_id != collection.id:
+        raise HTTPException(status_code=404, detail="Collection submission not found.")
+
+    valid_rails = {r.value for r in RefundRail}
+    if rail not in valid_rails:
+        raise HTTPException(status_code=400, detail="Unsupported refund rail.")
+
+    valid_reasons = {r.value for r in RefundReasonCode}
+    if reason_code not in valid_reasons:
+        raise HTTPException(status_code=400, detail="Unsupported refund reason code.")
+
+    note_clean = (reason_note or "").strip()
+    if len(note_clean) < 3:
+        raise HTTPException(status_code=400, detail="Provide a brief refund reason note.")
+
+    if submission.payment_intent_id is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Only paid online submissions can be refunded.",
+        )
+
+    intent = (
+        await db.execute(
+            select(PaymentIntent)
+            .where(PaymentIntent.id == submission.payment_intent_id)
+            .with_for_update()
+        )
+    ).scalars().first()
+    if intent is None or intent.status not in {"funded", "claimed"}:
+        raise HTTPException(
+            status_code=409,
+            detail="Only confirmed paid submissions can be refunded.",
+        )
+
+    checkout = (
+        await db.execute(
+            select(FiatPayment)
+            .where(
+                FiatPayment.payment_intent_id == intent.id,
+                FiatPayment.flow == FiatPaymentFlow.CHECKOUT.value,
+                FiatPayment.status == FiatPaymentStatus.COMPLETED.value,
+            )
+            .order_by(FiatPayment.created_at.desc())
+            .with_for_update()
+        )
+    ).scalars().first()
+
+    collected_ngn = Decimal(
+        str(
+            (checkout.received_amount or checkout.amount)
+            if checkout is not None
+            else (intent.amount_ngn or collection.amount_ngn)
+        )
+    )
+    requested_dec = (
+        Decimal(str(amount_ngn))
+        if amount_ngn is not None
+        else collected_ngn.to_integral_value(rounding=ROUND_DOWN)
+    )
+    if not requested_dec.is_finite() or requested_dec != requested_dec.to_integral_value() or requested_dec < 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Refund amount must be a whole-NGN integer of at least ₦1.",
+        )
+
+    existing_refunds = (
+        await db.execute(
+            select(Refund).where(
+                Refund.payment_intent_id == intent.id,
+                Refund.status.notin_(
+                    (RefundStatus.REJECTED.value, RefundStatus.FAILED.value)
+                ),
+            )
+        )
+    ).scalars().all()
+    already_refunded = sum(
+        (Decimal(r.amount_ngn or "0") for r in existing_refunds), Decimal("0")
+    )
+    if already_refunded + requested_dec > collected_ngn:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Refund exceeds collected amount (collected ₦{int(collected_ngn):,}, "
+                f"already active/refunded ₦{int(already_refunded):,})."
+            ),
+        )
+
+    resolved_amount_ngn = str(int(requested_dec))
+    now = utc_now()
+
+    if rail == RefundRail.FOSSAPAY_PAYOUT.value:
+        if checkout is None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "This submission was not paid via FossaPay bank transfer. "
+                    "Use Direct / Manual Refund or On-Chain Refund instead."
+                ),
+            )
+        if not (
+            destination_bank_code
+            and destination_bank_name
+            and destination_account_number
+            and destination_account_name
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Destination bank code, bank name, account number, and account name are required for FossaPay refund requests.",
+            )
+        requires_dual = requested_dec > Decimal(settings.ADMIN_REFUND_DUAL_APPROVAL_THRESHOLD_NGN)
+        refund = Refund(
+            payment_intent_id=intent.id,
+            fiat_payment_id=checkout.id,
+            site_id=site.id,
+            collection_submission_id=submission.id,
+            rail=rail,
+            reason_code=reason_code,
+            reason_note=note_clean,
+            amount_ngn=resolved_amount_ngn,
+            destination_bank_code=destination_bank_code.strip(),
+            destination_bank_name=destination_bank_name.strip(),
+            destination_account_number=destination_account_number.strip(),
+            destination_account_name=destination_account_name.strip(),
+            idempotency_key=f"site-refund:{uuid4().hex}",
+            requires_dual_approval=requires_dual,
+            status=RefundStatus.REQUESTED.value,
+            requested_by_user_id=actor.id,
+        )
+        db.add(refund)
+        await db.flush()
+
+        await record_trace_event(
+            db,
+            source="site_owner",
+            event_type="refund_requested",
+            summary=f"Site owner requested FossaPay refund of ₦{int(requested_dec):,} for {collection.name}",
+            status="info",
+            payment_intent_id=intent.id,
+            fiat_payment_id=checkout.id,
+            refund_id=refund.id,
+            actor_type="user",
+            actor_id=str(actor.id),
+            details={
+                "siteId": str(site.id),
+                "collectionId": str(collection.id),
+                "submissionId": str(submission.id),
+                "reasonCode": reason_code,
+                "amountNgn": resolved_amount_ngn,
+            },
+        )
+        await record_site_audit(
+            db,
+            site_id=site.id,
+            collection_id=collection.id,
+            actor_type="user",
+            actor_id=str(actor.id),
+            action="collection_refund_requested",
+            target_type="refund",
+            target_id=str(refund.id),
+            details={
+                "submission_id": str(submission.id),
+                "rail": rail,
+                "amount_ngn": resolved_amount_ngn,
+                "reason_code": reason_code,
+            },
+        )
+    else:
+        if rail == RefundRail.ONCHAIN_VERIFIED.value and not (tx_signature or "").strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Transaction signature is required when recording an on-chain refund.",
+            )
+        ref_value = (external_reference or "").strip() or (
+            f"site-manual-{str(submission.id)[:8]}"
+            if rail == RefundRail.EXTERNAL_MANUAL.value
+            else None
+        )
+        refund = Refund(
+            payment_intent_id=intent.id,
+            fiat_payment_id=checkout.id if checkout else None,
+            site_id=site.id,
+            collection_submission_id=submission.id,
+            rail=rail,
+            reason_code=reason_code,
+            reason_note=note_clean,
+            amount_ngn=resolved_amount_ngn,
+            destination_wallet_address=destination_wallet_address.strip() if destination_wallet_address else None,
+            tx_signature=tx_signature.strip() if tx_signature else None,
+            external_reference=ref_value,
+            idempotency_key=f"site-refund:{uuid4().hex}",
+            requires_dual_approval=False,
+            status=RefundStatus.COMPLETED.value,
+            requested_by_user_id=actor.id,
+            executed_at=now,
+            completed_at=now,
+        )
+        db.add(refund)
+        await db.flush()
+
+        await _revoke_collection_receipts_for_intent(
+            db,
+            payment_intent_id=intent.id,
+            reason=f"Refunded ({reason_code}): {note_clean}",
+        )
+        await record_trace_event(
+            db,
+            source="site_owner",
+            event_type="refund_completed",
+            summary=f"Site owner recorded direct refund of ₦{int(requested_dec):,} for {collection.name}",
+            status="ok",
+            payment_intent_id=intent.id,
+            fiat_payment_id=checkout.id if checkout else None,
+            refund_id=refund.id,
+            actor_type="user",
+            actor_id=str(actor.id),
+            details={
+                "siteId": str(site.id),
+                "collectionId": str(collection.id),
+                "submissionId": str(submission.id),
+                "rail": rail,
+                "reasonCode": reason_code,
+                "amountNgn": resolved_amount_ngn,
+                "externalReference": ref_value,
+                "txSignature": refund.tx_signature,
+            },
+        )
+        await record_site_audit(
+            db,
+            site_id=site.id,
+            collection_id=collection.id,
+            actor_type="user",
+            actor_id=str(actor.id),
+            action="collection_submission_refunded",
+            target_type="refund",
+            target_id=str(refund.id),
+            details={
+                "submission_id": str(submission.id),
+                "rail": rail,
+                "amount_ngn": resolved_amount_ngn,
+                "reason_code": reason_code,
+                "external_reference": ref_value,
+                "tx_signature": refund.tx_signature,
+            },
+        )
+
+    await db.commit()
+    await db.refresh(refund)
+    return refund
 
 
 async def create_refund_request(
@@ -235,10 +544,28 @@ async def create_refund_request(
     )
     initial_status = RefundStatus.APPROVED.value if can_auto_approve else RefundStatus.REQUESTED.value
 
+    resolved_site_id: UUID | None = None
+    resolved_submission_id: UUID | None = None
+    if intent is not None and intent.site_collection_id is not None:
+        col = await db.get(SiteCollection, intent.site_collection_id)
+        if col is not None:
+            resolved_site_id = col.site_id
+        sub = (
+            await db.execute(
+                select(SiteCollectionSubmission).where(
+                    SiteCollectionSubmission.payment_intent_id == intent.id
+                )
+            )
+        ).scalars().first()
+        if sub is not None:
+            resolved_submission_id = sub.id
+
     refund = Refund(
         payment_intent_id=intent.id if intent else payment_intent_id,
         fiat_payment_id=checkout.id if checkout else fiat_payment_id,
         paj_order_id=paj_order.id if paj_order else paj_order_id,
+        site_id=resolved_site_id,
+        collection_submission_id=resolved_submission_id,
         rail=rail,
         reason_code=reason_code,
         reason_note=reason_note.strip(),
@@ -449,28 +776,59 @@ async def execute_refund(
             raise HTTPException(status_code=400, detail="Refund is missing FossaPay destination details.")
         amount_int = int(Decimal(locked.amount_ngn))
 
+        source_fp = (
+            await db.get(FiatPayment, locked.fiat_payment_id)
+            if locked.fiat_payment_id
+            else None
+        )
+        source_pi = (
+            await db.get(PaymentIntent, locked.payment_intent_id)
+            if locked.payment_intent_id
+            else None
+        )
+        target_user_id = admin.id
+        if source_fp:
+            target_user_id = source_fp.user_id
+        elif source_pi:
+            target_user_id = source_pi.user_id
+
+        site: Site | None = None
+        if locked.site_id is not None:
+            site = await db.get(Site, locked.site_id)
+        elif source_pi is not None and source_pi.site_collection_id is not None:
+            col = await db.get(SiteCollection, source_pi.site_collection_id)
+            if col is not None:
+                site = await db.get(Site, col.site_id)
+
+        use_site_wallet = bool(
+            site is not None
+            and site.fossapay_setup_status == "ready"
+            and site.fossapay_wallet_id
+            and source_fp is not None
+            and source_fp.split_code
+            and source_fp.split_code == site.fossapay_split_code
+        )
+        source_wallet_id = site.fossapay_wallet_id if use_site_wallet and site else None
+
         service = FossaPayService()
         try:
-            wallet = await service.get_master_ngn_wallet()
+            if source_wallet_id:
+                wallet = await service.get_fiat_wallet(source_wallet_id)
+            else:
+                wallet = await service.get_master_ngn_wallet()
         except FossaPayError as exc:
-            raise HTTPException(status_code=502, detail=f"Could not check master NGN wallet: {exc.message}") from exc
+            wallet_label = "site FossaPay wallet" if source_wallet_id else "master NGN wallet"
+            raise HTTPException(status_code=502, detail=f"Could not check {wallet_label}: {exc.message}") from exc
 
         available = _extract_wallet_available_balance(wallet)
         if available is not None and available < Decimal(amount_int):
+            wallet_label = (
+                f"site '{site.name}' FossaPay wallet" if source_wallet_id and site else "FossaPay master wallet"
+            )
             raise HTTPException(
                 status_code=409,
-                detail=f"Insufficient FossaPay master wallet balance (available ₦{available}, required ₦{amount_int}).",
+                detail=f"Insufficient {wallet_label} balance (available ₦{available}, required ₦{amount_int}).",
             )
-
-        target_user_id = admin.id
-        if locked.fiat_payment_id:
-            source_fp = await db.get(FiatPayment, locked.fiat_payment_id)
-            if source_fp:
-                target_user_id = source_fp.user_id
-        elif locked.payment_intent_id:
-            source_pi = await db.get(PaymentIntent, locked.payment_intent_id)
-            if source_pi:
-                target_user_id = source_pi.user_id
 
         attempt_suffix = uuid4().hex[:6]
         payout_ref = f"REFUND-{locked.id.hex[:14]}-{attempt_suffix}"
@@ -497,8 +855,11 @@ async def execute_refund(
                     "refundId": str(locked.id),
                     "paymentIntentId": str(locked.payment_intent_id) if locked.payment_intent_id else None,
                     "sourceFiatPaymentId": str(locked.fiat_payment_id) if locked.fiat_payment_id else None,
+                    "siteId": str(site.id) if site else None,
+                    "sourceWalletId": source_wallet_id or "master_wallet",
                 },
                 idempotency_key=payout_idem,
+                source_wallet_id=source_wallet_id,
             )
             locked.payout_fiat_payment_id = payout.id
             if payout.status == FiatPaymentStatus.COMPLETED.value:
@@ -608,6 +969,13 @@ async def execute_refund(
             details={"externalReference": ref, "note": note},
         )
 
+    if locked.status == RefundStatus.COMPLETED.value:
+        await _revoke_collection_receipts_for_intent(
+            db,
+            payment_intent_id=locked.payment_intent_id,
+            reason=f"Refunded ({locked.reason_code}): {locked.reason_note}",
+        )
+
     await record_admin_audit(
         db,
         action="refund_executed",
@@ -649,6 +1017,12 @@ async def sync_refund_from_payout(db: AsyncSession, payout: FiatPayment) -> Refu
     if changed:
         refund.updated_at = utc_now()
         db.add(refund)
+        if refund.status == RefundStatus.COMPLETED.value:
+            await _revoke_collection_receipts_for_intent(
+                db,
+                payment_intent_id=refund.payment_intent_id,
+                reason=f"Refunded ({refund.reason_code}): {refund.reason_note}",
+            )
         await record_trace_event(
             db,
             source="fossapay",

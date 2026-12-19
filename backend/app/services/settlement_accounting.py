@@ -12,7 +12,7 @@ from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
-from app.models.admin import Refund, RefundStatus
+from app.models.admin import Refund, RefundRail, RefundStatus
 from app.models.payment import (
     FiatPayment,
     FiatPaymentFlow,
@@ -24,6 +24,8 @@ from app.models.payment import (
     SettlementTarget,
     utc_now,
 )
+from app.models.site import Site
+from app.models.site_collection import SiteCollection, SiteCollectionSubmission
 from app.models.user import User
 from app.services.payment import FossaPayError, FossaPayService
 from app.services.trace import record_trace_event
@@ -759,4 +761,361 @@ async def compute_admin_master_wallet_audit(db: AsyncSession) -> dict[str, Any]:
             "settledOutNgn": _fmt_ngn(total_procured_settled),
         },
         "merchants": merchant_rows,
+    }
+
+
+def _extract_fiat_wallet_balance(wallet_data: dict[str, Any]) -> Decimal | None:
+    for key in ("availableBalance", "balance", "available", "ngnBalance"):
+        raw = wallet_data.get(key)
+        if raw is not None and str(raw).strip() != "":
+            try:
+                return Decimal(str(raw))
+            except Exception:
+                continue
+    return None
+
+
+def assess_site_refund_affordability(
+    accounting: dict[str, Any],
+    *,
+    refund_amount_ngn: Decimal,
+    refund_status: str,
+    refund_rail: str,
+) -> dict[str, Any]:
+    """Evaluate whether a site can afford a specific refund given live/ledger funds and queued refunds."""
+    effective_avail = _dec(accounting["summary"]["effectiveAvailableNgn"])
+    total_pending = _dec(accounting["summary"]["refundsPendingNgn"])
+    is_active_fossa = (
+        refund_rail == RefundRail.FOSSAPAY_PAYOUT.value
+        and refund_status in (
+            RefundStatus.REQUESTED.value,
+            RefundStatus.APPROVED.value,
+            RefundStatus.PROCESSING.value,
+        )
+    )
+    other_pending = (
+        max(Decimal("0"), total_pending - refund_amount_ngn)
+        if is_active_fossa
+        else total_pending
+    )
+    total_needed_with_pending = refund_amount_ngn + other_pending
+    can_afford_this = effective_avail >= refund_amount_ngn
+    can_afford_all = effective_avail >= total_needed_with_pending
+    shortfall = max(Decimal("0"), refund_amount_ngn - effective_avail)
+    shortfall_with_pending = max(Decimal("0"), total_needed_with_pending - effective_avail)
+
+    if not can_afford_this:
+        status_label = "insufficient"
+    elif not can_afford_all:
+        status_label = "tight_with_pending"
+    else:
+        status_label = "sufficient"
+
+    return {
+        "siteId": accounting["site"]["id"],
+        "siteName": accounting["site"]["name"],
+        "siteSlug": accounting["site"]["slug"],
+        "fossapaySetupStatus": accounting["wallet"]["setupStatus"],
+        "fossapayWalletId": accounting["wallet"]["walletId"],
+        "liveAvailableBalanceNgn": accounting["wallet"]["liveAvailableBalanceNgn"],
+        "liveBalanceError": accounting["wallet"]["liveBalanceError"],
+        "balanceSource": accounting["summary"]["balanceSource"],
+        "collectedGrossNgn": accounting["summary"]["collectedGrossNgn"],
+        "netCollectedNgn": accounting["summary"]["netCollectedNgn"],
+        "payoutsCompletedNgn": accounting["summary"]["payoutsCompletedNgn"],
+        "payoutsInFlightNgn": accounting["summary"]["payoutsInFlightNgn"],
+        "refundsCompletedNgn": accounting["summary"]["refundsCompletedNgn"],
+        "refundsPendingNgn": accounting["summary"]["refundsPendingNgn"],
+        "ledgerAvailableNgn": accounting["summary"]["ledgerAvailableNgn"],
+        "effectiveAvailableNgn": accounting["summary"]["effectiveAvailableNgn"],
+        "otherPendingRefundsNgn": _fmt_ngn(other_pending),
+        "canAffordRefund": can_afford_this,
+        "canAffordAllPending": can_afford_all,
+        "shortfallNgn": _fmt_ngn(shortfall),
+        "shortfallWithPendingNgn": _fmt_ngn(shortfall_with_pending),
+        "affordabilityStatus": status_label,
+    }
+
+
+async def compute_site_accounting(
+    db: AsyncSession,
+    *,
+    site_id: UUID,
+    include_live_balance: bool = True,
+) -> dict[str, Any]:
+    """Compute a complete accounting & refund-affordability ledger for a Veil Site."""
+    site = await db.get(Site, site_id)
+    if site is None:
+        raise HTTPException(status_code=404, detail="site_not_found")
+
+    collections = (
+        await db.execute(
+            select(SiteCollection)
+            .where(SiteCollection.site_id == site.id)
+            .order_by(SiteCollection.created_at.desc())
+        )
+    ).scalars().all()
+    collection_by_id = {c.id: c for c in collections}
+    collection_ids = list(collection_by_id.keys())
+
+    submissions: list[SiteCollectionSubmission] = (
+        await db.execute(
+            select(SiteCollectionSubmission).where(
+                SiteCollectionSubmission.collection_id.in_(collection_ids)
+            )
+        )
+    ).scalars().all() if collection_ids else []
+    submission_collection_by_intent: dict[UUID, UUID] = {
+        s.payment_intent_id: s.collection_id
+        for s in submissions
+        if s.payment_intent_id is not None
+    }
+    sub_intent_ids = list(submission_collection_by_intent.keys())
+
+    intent_filter = (
+        (PaymentIntent.site_collection_id.in_(collection_ids) | PaymentIntent.id.in_(sub_intent_ids))
+        if (collection_ids and sub_intent_ids)
+        else (
+            PaymentIntent.site_collection_id.in_(collection_ids)
+            if collection_ids
+            else None
+        )
+    )
+    intents: list[PaymentIntent] = (
+        await db.execute(select(PaymentIntent).where(intent_filter))
+    ).scalars().all() if intent_filter is not None else []
+    intent_by_id = {i.id: i for i in intents}
+    intent_ids = list(intent_by_id.keys())
+
+    fiat_by_id: dict[UUID, FiatPayment] = {}
+    if intent_ids:
+        for row in (
+            await db.execute(select(FiatPayment).where(FiatPayment.payment_intent_id.in_(intent_ids)))
+        ).scalars().all():
+            fiat_by_id[row.id] = row
+    if site.fossapay_wallet_id:
+        for row in (
+            await db.execute(
+                select(FiatPayment).where(FiatPayment.source_wallet_id == site.fossapay_wallet_id)
+            )
+        ).scalars().all():
+            fiat_by_id[row.id] = row
+    fiat_rows = list(fiat_by_id.values())
+
+    refund_conditions = [Refund.site_id == site.id]
+    if intent_ids:
+        refund_conditions.append(Refund.payment_intent_id.in_(intent_ids))
+    refund_rows: list[Refund] = (
+        await db.execute(
+            select(Refund).where(
+                refund_conditions[0]
+                if len(refund_conditions) == 1
+                else (refund_conditions[0] | refund_conditions[1])
+            )
+        )
+    ).scalars().all()
+
+    refund_payout_ids = {
+        r.payout_fiat_payment_id for r in refund_rows if r.payout_fiat_payment_id is not None
+    }
+
+    collected_gross = Decimal("0")
+    checkout_fees = Decimal("0")
+    net_collected = Decimal("0")
+    site_wallet_net = Decimal("0")
+    master_wallet_net = Decimal("0")
+    payouts_completed = Decimal("0")
+    payouts_in_flight = Decimal("0")
+    crypto_collected_ngn = Decimal("0")
+    paid_online_count = 0
+
+    col_buckets: dict[UUID, dict[str, Any]] = {
+        c.id: {
+            "collectionId": str(c.id),
+            "name": c.name,
+            "slug": c.slug,
+            "status": c.status,
+            "amountNgn": c.amount_ngn,
+            "paidCount": 0,
+            "collectedGross": Decimal("0"),
+            "checkoutFees": Decimal("0"),
+            "netCollected": Decimal("0"),
+            "refundedCompleted": Decimal("0"),
+            "refundsPending": Decimal("0"),
+        }
+        for c in collections
+    }
+
+    for intent in intents:
+        col_id = intent.site_collection_id or submission_collection_by_intent.get(intent.id)
+        if intent.status in ("funded", "claimed"):
+            paid_online_count += 1
+            if col_id in col_buckets:
+                col_buckets[col_id]["paidCount"] += 1
+            if intent.paid_via != "fossapay":
+                crypto_collected_ngn += _dec(intent.amount_ngn)
+
+    for row in fiat_rows:
+        if row.flow == FiatPaymentFlow.CHECKOUT.value and row.status == FiatPaymentStatus.COMPLETED.value:
+            gross, m_fee, net = checkout_gross_and_net(row)
+            collected_gross += gross
+            checkout_fees += m_fee
+            net_collected += net
+            if site.fossapay_split_code and row.split_code == site.fossapay_split_code:
+                site_wallet_net += net
+            else:
+                master_wallet_net += net
+            linked_intent = intent_by_id.get(row.payment_intent_id) if row.payment_intent_id else None
+            linked_col_id = (
+                (linked_intent.site_collection_id or submission_collection_by_intent.get(linked_intent.id))
+                if linked_intent
+                else None
+            )
+            if linked_col_id in col_buckets:
+                cb = col_buckets[linked_col_id]
+                cb["collectedGross"] += gross
+                cb["checkoutFees"] += m_fee
+                cb["netCollected"] += net
+        elif row.flow == FiatPaymentFlow.PAYOUT.value:
+            # Exclude payouts created to execute a Refund so refunds are never double-counted
+            if row.id in refund_payout_ids:
+                continue
+            amt = _dec(row.amount)
+            if row.status == FiatPaymentStatus.COMPLETED.value:
+                payouts_completed += amt
+            elif row.status in (FiatPaymentStatus.PENDING.value, FiatPaymentStatus.PROCESSING.value):
+                payouts_in_flight += amt
+
+    refunds_completed_total = Decimal("0")
+    fossapay_refunds_completed = Decimal("0")
+    manual_or_onchain_refunds_completed = Decimal("0")
+    fossapay_refunds_pending = Decimal("0")
+    completed_refund_count = 0
+    pending_refund_count = 0
+
+    for ref in refund_rows:
+        amt = _dec(ref.amount_ngn)
+        linked_intent = intent_by_id.get(ref.payment_intent_id) if ref.payment_intent_id else None
+        linked_col_id = (
+            (linked_intent.site_collection_id or submission_collection_by_intent.get(linked_intent.id))
+            if linked_intent
+            else None
+        )
+        col_bucket = col_buckets.get(linked_col_id) if linked_col_id in col_buckets else None
+        if ref.status == RefundStatus.COMPLETED.value:
+            completed_refund_count += 1
+            refunds_completed_total += amt
+            if ref.rail == RefundRail.FOSSAPAY_PAYOUT.value:
+                fossapay_refunds_completed += amt
+            else:
+                manual_or_onchain_refunds_completed += amt
+            if col_bucket is not None:
+                col_bucket["refundedCompleted"] += amt
+        elif ref.status in (
+            RefundStatus.REQUESTED.value,
+            RefundStatus.APPROVED.value,
+            RefundStatus.PROCESSING.value,
+        ):
+            if ref.rail == RefundRail.FOSSAPAY_PAYOUT.value:
+                pending_refund_count += 1
+                fossapay_refunds_pending += amt
+                if col_bucket is not None:
+                    col_bucket["refundsPending"] += amt
+
+    ledger_available = max(
+        Decimal("0"),
+        net_collected - payouts_completed - payouts_in_flight - fossapay_refunds_completed,
+    )
+    ledger_after_pending = ledger_available - fossapay_refunds_pending
+
+    live_balance_dec: Decimal | None = None
+    live_currency = "NGN"
+    live_error: str | None = None
+    if include_live_balance and site.fossapay_setup_status == "ready" and site.fossapay_wallet_id:
+        try:
+            wallet_data = await FossaPayService().get_fiat_wallet(site.fossapay_wallet_id)
+            live_balance_dec = _extract_fiat_wallet_balance(wallet_data)
+            live_currency = str(wallet_data.get("currency") or "NGN")
+        except Exception as exc:
+            live_error = str(exc)
+    elif site.fossapay_setup_status != "ready" or not site.fossapay_wallet_id:
+        live_error = "Site FossaPay wallet is not configured."
+
+    if live_balance_dec is not None:
+        effective_available = live_balance_dec
+        balance_source = "live_fossapay_wallet"
+    else:
+        effective_available = ledger_available
+        balance_source = "ledger_estimate"
+
+    effective_after_pending = effective_available - fossapay_refunds_pending
+    live_minus_ledger = (
+        _fmt_ngn(live_balance_dec - ledger_available)
+        if live_balance_dec is not None
+        else None
+    )
+
+    collection_rows = [
+        {
+            "collectionId": b["collectionId"],
+            "name": b["name"],
+            "slug": b["slug"],
+            "status": b["status"],
+            "amountNgn": b["amountNgn"],
+            "paidCount": b["paidCount"],
+            "collectedGrossNgn": _fmt_ngn(b["collectedGross"]),
+            "checkoutFeesNgn": _fmt_ngn(b["checkoutFees"]),
+            "netCollectedNgn": _fmt_ngn(b["netCollected"]),
+            "refundedCompletedNgn": _fmt_ngn(b["refundedCompleted"]),
+            "refundsPendingNgn": _fmt_ngn(b["refundsPending"]),
+        }
+        for b in col_buckets.values()
+    ]
+    collection_rows.sort(
+        key=lambda item: (Decimal(item["netCollectedNgn"]), item["paidCount"]),
+        reverse=True,
+    )
+
+    return {
+        "site": {
+            "id": str(site.id),
+            "name": site.name,
+            "slug": site.slug,
+            "status": site.status,
+            "ownerId": str(site.owner_id),
+        },
+        "wallet": {
+            "setupStatus": site.fossapay_setup_status,
+            "walletId": site.fossapay_wallet_id,
+            "splitCode": site.fossapay_split_code,
+            "bankName": site.fossapay_bank_name,
+            "accountNumber": site.fossapay_account_number,
+            "currency": live_currency,
+            "liveAvailableBalanceNgn": _fmt_ngn(live_balance_dec) if live_balance_dec is not None else None,
+            "liveBalanceError": live_error,
+        },
+        "summary": {
+            "paidOnlineCount": paid_online_count,
+            "collectedGrossNgn": _fmt_ngn(collected_gross),
+            "checkoutFeesNgn": _fmt_ngn(checkout_fees),
+            "netCollectedNgn": _fmt_ngn(net_collected),
+            "siteWalletNetCollectedNgn": _fmt_ngn(site_wallet_net),
+            "masterWalletNetCollectedNgn": _fmt_ngn(master_wallet_net),
+            "cryptoCollectedNgn": _fmt_ngn(crypto_collected_ngn),
+            "payoutsCompletedNgn": _fmt_ngn(payouts_completed),
+            "payoutsInFlightNgn": _fmt_ngn(payouts_in_flight),
+            "refundsCompletedNgn": _fmt_ngn(refunds_completed_total),
+            "fossapayRefundsCompletedNgn": _fmt_ngn(fossapay_refunds_completed),
+            "manualOrOnchainRefundsCompletedNgn": _fmt_ngn(manual_or_onchain_refunds_completed),
+            "refundsPendingNgn": _fmt_ngn(fossapay_refunds_pending),
+            "completedRefundCount": completed_refund_count,
+            "pendingRefundCount": pending_refund_count,
+            "ledgerAvailableNgn": _fmt_ngn(ledger_available),
+            "ledgerAfterPendingRefundsNgn": _fmt_ngn(ledger_after_pending),
+            "effectiveAvailableNgn": _fmt_ngn(effective_available),
+            "effectiveAfterPendingRefundsNgn": _fmt_ngn(effective_after_pending),
+            "liveMinusLedgerNgn": live_minus_ledger,
+            "balanceSource": balance_source,
+        },
+        "collections": collection_rows,
     }

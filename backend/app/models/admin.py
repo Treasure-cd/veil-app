@@ -154,7 +154,18 @@ class Refund(SQLModel, table=True):
     status: str = Field(default=RefundStatus.REQUESTED.value, index=True, max_length=24)
     failure_reason: Optional[str] = Field(default=None, max_length=500)
 
-    requested_by_admin_id: UUID = Field(foreign_key="admin_users.id", index=True)
+    requested_by_admin_id: Optional[UUID] = Field(
+        default=None, foreign_key="admin_users.id", index=True
+    )
+    requested_by_user_id: Optional[UUID] = Field(
+        default=None, foreign_key="user.id", index=True
+    )
+    site_id: Optional[UUID] = Field(
+        default=None, foreign_key="sites.id", index=True
+    )
+    collection_submission_id: Optional[UUID] = Field(
+        default=None, foreign_key="site_collection_submissions.id", index=True
+    )
     approved_by_admin_id: Optional[UUID] = Field(
         default=None, foreign_key="admin_users.id", index=True
     )

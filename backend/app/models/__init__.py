@@ -27,12 +27,15 @@ from .payroll import PayrollGroup, PayrollLink
 from .site_collection import (
     HistoricalTellerSubmission,
     SiteAuditEvent,
+    SiteCategory,
     SiteCollection,
+    SiteCollectionInvite,
     SiteCollectionReceipt,
     SiteCollectionSubmission,
     SiteMembership,
     SiteReceiptTemplate,
     SiteSubscription,
+    SiteSubscriptionCategory,
 )
 from .whatsapp import (
     WhatsAppAuthChallenge,

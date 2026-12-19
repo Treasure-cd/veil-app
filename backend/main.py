@@ -209,6 +209,10 @@ async def _ensure_postgres_schema() -> None:
             "ALTER TABLE payment_trace_events ADD COLUMN IF NOT EXISTS actor_type VARCHAR",
             "ALTER TABLE payment_trace_events ADD COLUMN IF NOT EXISTS actor_id VARCHAR",
             "ALTER TABLE payment_trace_events ADD COLUMN IF NOT EXISTS request_id VARCHAR",
+            "ALTER TABLE refunds ALTER COLUMN requested_by_admin_id DROP NOT NULL",
+            'ALTER TABLE refunds ADD COLUMN IF NOT EXISTS requested_by_user_id UUID REFERENCES "user"(id)',
+            "ALTER TABLE refunds ADD COLUMN IF NOT EXISTS site_id UUID REFERENCES sites(id)",
+            "ALTER TABLE refunds ADD COLUMN IF NOT EXISTS collection_submission_id UUID REFERENCES site_collection_submissions(id)",
         ):
             await conn.execute(text(col_ddl))
         for idx_col in (

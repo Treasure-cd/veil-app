@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import {
   ArrowsClockwise,
   ArrowSquareOut,
+  Bank,
   CheckCircle,
   Key,
   Prohibit,
@@ -13,6 +14,7 @@ import {
 import { QRCodeSVG } from 'qrcode.react'
 import { useAdminAuth } from '../auth/AdminAuthProvider'
 import { Button } from './ui/Button'
+import { SiteAccountingModal } from './SiteAccountingModal'
 import { formatDateTime, formatNgn, solanaExplorerTxUrl, truncateAddress } from '../lib/format'
 import {
   adminConfirmTotp,
@@ -209,6 +211,7 @@ export function SitesView({ adminRole }: { adminRole: AdminRole }) {
   const [feeTarget, setFeeTarget] = useState<AdminSiteItem | null>(null)
   const [siteCollections, setSiteCollections] = useState<AdminCollectionItem[]>([])
   const [feeBusyId, setFeeBusyId] = useState<string | null>(null)
+  const [accountingSite, setAccountingSite] = useState<AdminSiteItem | null>(null)
 
   const canOps = adminRole === 'ops_admin' || adminRole === 'super_admin'
 
@@ -346,6 +349,14 @@ export function SitesView({ adminRole }: { adminRole: AdminRole }) {
                   <td className="px-4 py-3">{formatDateTime(s.publishedAt)}</td>
                   <td className="px-4 py-3">
                     <div className="flex flex-wrap justify-end gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        leftIcon={<Bank size={13} />}
+                        onClick={() => setAccountingSite(s)}
+                      >
+                        Accounting
+                      </Button>
                       {canOps && (
                         <Button
                           size="sm"
@@ -400,6 +411,14 @@ export function SitesView({ adminRole }: { adminRole: AdminRole }) {
           </table>
         </div>
       </section>
+
+      {accountingSite && (
+        <SiteAccountingModal
+          siteId={accountingSite.id}
+          siteName={accountingSite.name}
+          onClose={() => setAccountingSite(null)}
+        />
+      )}
 
       {feeTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">

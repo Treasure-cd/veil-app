@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ArrowsClockwise, Check, Play, X } from '@phosphor-icons/react'
+import { ArrowsClockwise, Bank, Check, Play, Warning, X } from '@phosphor-icons/react'
 import { Button } from './ui/Button'
+import { SiteAccountingModal } from './SiteAccountingModal'
 import { formatDateTime, formatNgn, truncateAddress } from '../lib/format'
 import {
   approveAdminRefund,
@@ -35,6 +36,7 @@ export function RefundsView({
   const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<string | null>(null)
+  const [accountingTarget, setAccountingTarget] = useState<RefundItem | null>(null)
 
   const canOps = adminRole === 'ops_admin' || adminRole === 'super_admin'
 
@@ -106,6 +108,7 @@ export function RefundsView({
             <thead className="border-b border-primary/10 bg-primary/[0.03] uppercase text-foreground/55">
               <tr>
                 <th className="px-4 py-3">Refund / Reason</th>
+                <th className="px-4 py-3">Site &amp; Affordability</th>
                 <th className="px-4 py-3">Rail &amp; Destination</th>
                 <th className="px-4 py-3">Amount</th>
                 <th className="px-4 py-3">Status</th>
@@ -115,23 +118,75 @@ export function RefundsView({
             </thead>
             <tbody className="divide-y divide-primary/5">
               {items.map((r) => {
-                const selfRequester = r.requestedByAdminId === currentAdminId
+                const selfRequester = r.requestedByAdminId !== null && r.requestedByAdminId === currentAdminId
                 const canApprove = canOps && r.status === 'requested' && (!r.requiresDualApproval || !selfRequester)
                 const canExecute = canOps && (r.status === 'approved' || r.status === 'failed')
                 const canReject = canOps && (r.status === 'requested' || r.status === 'approved')
+                const acct = r.siteAccounting ?? null
+                const insufficientSiteFunds =
+                  r.rail === 'fossapay_payout' && acct !== null && !acct.canAffordRefund
                 return (
                   <tr key={r.id}>
                     <td className="px-4 py-3">
                       <p className="font-semibold text-foreground">{r.reasonCode.replaceAll('_', ' ')}</p>
                       <p className="mt-0.5 max-w-xs truncate text-foreground/60" title={r.reasonNote}>{r.reasonNote}</p>
-                      {r.paymentIntentId && (
-                        <button
-                          type="button"
-                          onClick={() => onJumpToFlow(r.paymentIntentId!)}
-                          className="mt-1 font-mono text-[11px] text-primary hover:underline"
-                        >
-                          Intent {truncateAddress(r.paymentIntentId, 5)}
-                        </button>
+                      <div className="mt-1 flex flex-wrap items-center gap-2">
+                        {r.paymentIntentId && (
+                          <button
+                            type="button"
+                            onClick={() => onJumpToFlow(r.paymentIntentId!)}
+                            className="font-mono text-[11px] text-primary hover:underline"
+                          >
+                            Intent {truncateAddress(r.paymentIntentId, 5)}
+                          </button>
+                        )}
+                        {r.requestedByUserId && !r.requestedByAdminId && (
+                          <span className="rounded-pill bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary">
+                            Site owner request
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      {r.siteId ? (
+                        <div className="space-y-1">
+                          <p className="font-semibold text-foreground">
+                            {r.siteName ?? 'Site'}{' '}
+                            {r.siteSlug && <span className="font-mono font-normal text-foreground/55">/{r.siteSlug}</span>}
+                          </p>
+                          {r.collectionName && (
+                            <p className="text-[11px] text-foreground/60">{r.collectionName}</p>
+                          )}
+                          {acct && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-pill px-2 py-0.5 text-[10px] font-semibold ${
+                                  acct.affordabilityStatus === 'insufficient'
+                                    ? 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-300'
+                                    : acct.affordabilityStatus === 'tight_with_pending'
+                                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'
+                                      : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                }`}
+                              >
+                                {acct.affordabilityStatus === 'insufficient' && <Warning size={11} weight="fill" />}
+                                {acct.affordabilityStatus === 'insufficient'
+                                  ? `Insufficient · Short ${formatNgn(acct.shortfallNgn)}`
+                                  : acct.affordabilityStatus === 'tight_with_pending'
+                                    ? `Tight w/ pending · Avail ${formatNgn(acct.effectiveAvailableNgn)}`
+                                    : `Covered · Avail ${formatNgn(acct.effectiveAvailableNgn)}`}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setAccountingTarget(r)}
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline"
+                              >
+                                <Bank size={12} /> Accounting
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-foreground/45">Merchant / Direct</span>
                       )}
                     </td>
                     <td className="px-4 py-3">
@@ -175,8 +230,14 @@ export function RefundsView({
                         {canExecute && (
                           <Button
                             size="sm"
+                            variant={insufficientSiteFunds ? 'danger' : 'primary'}
                             loading={busyId === r.id}
                             leftIcon={<Play size={13} />}
+                            title={
+                              insufficientSiteFunds
+                                ? 'Site wallet balance appears insufficient for this refund'
+                                : undefined
+                            }
                             onClick={() => {
                               if (r.rail === 'fossapay_payout') {
                                 void runAction(r.id, () => executeAdminRefund(r.id), 'Refund payout triggered.')
@@ -225,7 +286,7 @@ export function RefundsView({
               })}
               {items.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="px-4 py-10 text-center text-foreground/50">
+                  <td colSpan={7} className="px-4 py-10 text-center text-foreground/50">
                     No refund records match this filter.
                   </td>
                 </tr>
@@ -234,6 +295,19 @@ export function RefundsView({
           </table>
         </div>
       </section>
+
+      {accountingTarget?.siteId && (
+        <SiteAccountingModal
+          siteId={accountingTarget.siteId}
+          siteName={accountingTarget.siteName}
+          refundContext={{
+            amountNgn: accountingTarget.amountNgn,
+            collectionName: accountingTarget.collectionName,
+            summary: accountingTarget.siteAccounting,
+          }}
+          onClose={() => setAccountingTarget(null)}
+        />
+      )}
     </div>
   )
 }

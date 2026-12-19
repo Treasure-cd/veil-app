@@ -50,7 +50,9 @@ from app.services.email_client import (
 )
 from app.services.notifications import effective_notification_channel
 from app.services.settlement_accounting import (
+    assess_site_refund_affordability,
     compute_admin_master_wallet_audit,
+    compute_site_accounting,
     settle_pending_fiat_intents_for_user,
 )
 from app.services.site_memberships import record_site_audit
@@ -1602,6 +1604,75 @@ async def list_admin_provider_logs(
 # ---------------------------------------------------------------------------
 
 
+async def _enrich_refunds_with_site_accounting(
+    db: AsyncSession,
+    refunds: list[Refund],
+    *,
+    include_live_balance: bool = True,
+) -> tuple[list[dict[str, Any]], dict[UUID, dict[str, Any]]]:
+    """Attach site context and refund affordability metrics to serialized admin refunds."""
+    intent_ids = list({r.payment_intent_id for r in refunds if r.payment_intent_id is not None})
+    intents = (
+        await db.execute(select(PaymentIntent).where(PaymentIntent.id.in_(intent_ids)))
+    ).scalars().all() if intent_ids else []
+    intent_by_id = {i.id: i for i in intents}
+
+    collection_ids = list({i.site_collection_id for i in intents if i.site_collection_id is not None})
+    collections = (
+        await db.execute(select(SiteCollection).where(SiteCollection.id.in_(collection_ids)))
+    ).scalars().all() if collection_ids else []
+    collection_by_id = {c.id: c for c in collections}
+
+    effective_site_by_refund: dict[UUID, UUID] = {}
+    collection_by_refund: dict[UUID, SiteCollection] = {}
+    for r in refunds:
+        col = None
+        if r.payment_intent_id and r.payment_intent_id in intent_by_id:
+            col_id = intent_by_id[r.payment_intent_id].site_collection_id
+            if col_id and col_id in collection_by_id:
+                col = collection_by_id[col_id]
+                collection_by_refund[r.id] = col
+        eff_site_id = r.site_id or (col.site_id if col else None)
+        if eff_site_id is not None:
+            effective_site_by_refund[r.id] = eff_site_id
+
+    accounting_by_site: dict[UUID, dict[str, Any]] = {}
+    for sid in set(effective_site_by_refund.values()):
+        try:
+            accounting_by_site[sid] = await compute_site_accounting(
+                db,
+                site_id=sid,
+                include_live_balance=include_live_balance,
+            )
+        except HTTPException:
+            continue
+
+    items: list[dict[str, Any]] = []
+    for r in refunds:
+        payload = serialize_refund(r)
+        sid = effective_site_by_refund.get(r.id)
+        col = collection_by_refund.get(r.id)
+        acct = accounting_by_site.get(sid) if sid else None
+        if sid is not None and payload.get("siteId") is None:
+            payload["siteId"] = str(sid)
+        payload["siteName"] = acct["site"]["name"] if acct else None
+        payload["siteSlug"] = acct["site"]["slug"] if acct else None
+        payload["collectionName"] = col.name if col else None
+        payload["siteAccounting"] = (
+            assess_site_refund_affordability(
+                acct,
+                refund_amount_ngn=_dec(r.amount_ngn),
+                refund_status=r.status,
+                refund_rail=r.rail,
+            )
+            if acct is not None
+            else None
+        )
+        items.append(payload)
+
+    return items, accounting_by_site
+
+
 @router.get("/refunds")
 async def list_admin_refunds(
     status: Literal["all", "requested", "approved", "processing", "completed", "failed", "rejected"] = Query(default="all"),
@@ -1613,7 +1684,8 @@ async def list_admin_refunds(
         stmt = stmt.where(Refund.status == status)
     stmt = stmt.order_by(Refund.created_at.desc()).limit(limit)
     rows = (await db.execute(stmt)).scalars().all()
-    return {"total": len(rows), "items": [serialize_refund(r) for r in rows]}
+    items, _ = await _enrich_refunds_with_site_accounting(db, list(rows), include_live_balance=True)
+    return {"total": len(items), "items": items}
 
 
 @router.get("/refunds/{refund_id}")
@@ -1633,10 +1705,20 @@ async def get_admin_refund_detail(
         )
     ).scalars().all()
     payout = await db.get(FiatPayment, refund.payout_fiat_payment_id) if refund.payout_fiat_payment_id else None
+    enriched_items, accounting_by_site = await _enrich_refunds_with_site_accounting(
+        db, [refund], include_live_balance=True
+    )
+    enriched_refund = enriched_items[0]
+    full_site_accounting = (
+        accounting_by_site.get(UUID(enriched_refund["siteId"]))
+        if enriched_refund.get("siteId")
+        else None
+    )
     return {
-        "refund": serialize_refund(refund),
+        "refund": enriched_refund,
         "payout": format_fiat_payment(payout, is_owner=True) if payout else None,
         "traces": [_format_trace_event(t) for t in traces],
+        "siteAccounting": full_site_accounting,
     }
 
 
@@ -2259,6 +2341,20 @@ async def admin_reassign_site(
 class AdminCollectionFeeRequest(BaseModel):
     feeBearer: Literal["customer", "merchant"]
     reason: Optional[str] = Field(default=None, max_length=400)
+
+
+@router.get("/sites/{site_id}/accounting")
+async def admin_get_site_accounting(
+    site_id: str,
+    admin: AdminUser = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_session),
+):
+    """Return full collection, payout, refund, and live FossaPay wallet accounting for a site."""
+    return await compute_site_accounting(
+        db,
+        site_id=parse_uuid(site_id),
+        include_live_balance=True,
+    )
 
 
 @router.get("/sites/{site_id}/collections")
