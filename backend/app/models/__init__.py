@@ -23,6 +23,7 @@ from .payment import (
     PaymentTraceEvent,
 )
 from .payroll import PayrollGroup, PayrollLink
+from .privy_wallet import PrivyExecWallet
 from .site_collection import (
     HistoricalTellerSubmission,
     SiteAuditEvent,

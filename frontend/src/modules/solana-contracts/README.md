@@ -25,7 +25,7 @@ Whenever `VITE_SOLANA_NETWORK=devnet` is active, pages running these contracts d
 node e2e/solana-contracts-e2e.mjs
 ```
 
-Runs both compiled `.so` programs on a local `solana-test-validator`, drives both the Veil frontend and Admin Portal in **headed Chromium**, records video, and writes `solana-contracts-e2e.mp4`.
+Runs both compiled `.so` programs on a local `solana-test-validator`, drives both the Veil frontend and Admin Portal in **headed Chromium**, records video, and writes `videos/e2e/solana-contracts-e2e.mp4`.
 
 ## Unplugging
 

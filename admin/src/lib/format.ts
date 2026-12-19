@@ -3,6 +3,9 @@ export const IS_DEVNET = NETWORK === 'devnet'
 export const SOLANA_RPC_URL =
   process.env.SOLANA_RPC_URL ||
   (IS_DEVNET ? 'https://api.devnet.solana.com' : 'https://api.mainnet-beta.solana.com')
+export const SOLANA_WS_URL =
+  process.env.SOLANA_WS_URL ||
+  SOLANA_RPC_URL.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:')
 
 export function formatNgn(amount: string | number | null | undefined): string {
   if (amount === null || amount === undefined || amount === '') return '₦—'

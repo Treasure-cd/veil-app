@@ -27,6 +27,7 @@ from app.routers import (
     sites,
     site_collections,
     settings as settings_router,
+    privy_multisig,
 )
 from app.services.admin_auth import bootstrap_admin_from_env
 from core.request_context import reset_request_id, set_request_id
@@ -128,6 +129,17 @@ async def _ensure_postgres_schema() -> None:
             text(
                 "CREATE INDEX IF NOT EXISTS ix_whatsapp_auth_challenges_user_id "
                 "ON whatsapp_auth_challenges (user_id)"
+            )
+        )
+        await conn.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS privy_exec_wallets ("
+                "id UUID PRIMARY KEY, "
+                'user_id UUID NOT NULL UNIQUE REFERENCES "user"(id), '
+                "privy_wallet_id VARCHAR(128) NOT NULL UNIQUE, "
+                "solana_address VARCHAR(64) NOT NULL UNIQUE, "
+                "created_at TIMESTAMP NOT NULL, "
+                "updated_at TIMESTAMP NOT NULL)"
             )
         )
         await conn.execute(
@@ -302,6 +314,7 @@ app.include_router(admin.router, prefix="/v1")
 app.include_router(sites.router, prefix="/v1")
 app.include_router(site_collections.router, prefix="/v1")
 app.include_router(settings_router.router, prefix="/v1")
+app.include_router(privy_multisig.router, prefix="/v1")
 
 @app.get("/")
 async def root():

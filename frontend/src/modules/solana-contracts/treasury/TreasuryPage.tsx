@@ -44,6 +44,13 @@ import {
   type OnChainWithdrawalProposal,
   type ProposalKind,
 } from './client'
+import {
+  getMyPrivyExecWallet,
+  getPrivyMultisigStatus,
+  provisionPrivyExecWallet,
+  signAndSendWithPrivyExecWallet,
+  type PrivyExecWalletInfo,
+} from './privyExecClient'
 
 const TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')
 const TOKEN_2022_PROGRAM_ID = new PublicKey('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb')
@@ -115,6 +122,41 @@ export default function TreasuryPage() {
   const [notice, setNotice] = useState<{ text: string; signature?: string } | null>(null)
   const [copiedVault, setCopiedVault] = useState(false)
 
+  // Optional Privy embedded wallet for non-wallet Site Execs
+  const [privyEnabled, setPrivyEnabled] = useState(false)
+  const [privyWallet, setPrivyWallet] = useState<PrivyExecWalletInfo | null>(null)
+  const [privyProvisioning, setPrivyProvisioning] = useState(false)
+  const [signerMode, setSignerMode] = useState<'browser' | 'privy'>('browser')
+  const [copiedPrivyAddr, setCopiedPrivyAddr] = useState(false)
+
+  const privyPublicKey = useMemo(
+    () => (privyWallet ? new PublicKey(privyWallet.address) : null),
+    [privyWallet],
+  )
+  const usingPrivySigner = Boolean(
+    privyPublicKey && (signerMode === 'privy' || !publicKey),
+  )
+  const activeSignerKey = usingPrivySigner ? privyPublicKey : publicKey
+
+  useEffect(() => {
+    let active = true
+    void getPrivyMultisigStatus()
+      .then(async (status) => {
+        if (!active || !status.enabled) return
+        setPrivyEnabled(true)
+        const existing = await getMyPrivyExecWallet().catch(() => null)
+        if (!active) return
+        if (existing) {
+          setPrivyWallet(existing)
+          if (!publicKey) setSignerMode('privy')
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [publicKey])
+
   useEffect(() => {
     void listSites()
       .then((rows) => {
@@ -130,11 +172,11 @@ export default function TreasuryPage() {
   }, [])
 
   useEffect(() => {
-    if (publicKey && !adminsInput.trim()) {
-      setAdminsInput(publicKey.toBase58())
+    if (activeSignerKey && !adminsInput.trim()) {
+      setAdminsInput(activeSignerKey.toBase58())
       setThreshold(1)
     }
-  }, [publicKey, adminsInput])
+  }, [activeSignerKey, adminsInput])
 
   const loadTreasury = useCallback(
     async (slugToLoad: string) => {
@@ -186,22 +228,42 @@ export default function TreasuryPage() {
   }, [identifier, loadTreasury])
 
   const isConnectedAdmin = useMemo(() => {
-    if (!publicKey || !treasury) return false
-    return treasury.admins.some((admin) => admin.equals(publicKey))
-  }, [publicKey, treasury])
+    if (!activeSignerKey || !treasury) return false
+    return treasury.admins.some((admin) => admin.equals(activeSignerKey))
+  }, [activeSignerKey, treasury])
+
+  async function handleProvisionPrivyWallet() {
+    setPrivyProvisioning(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const wallet = await provisionPrivyExecWallet()
+      setPrivyWallet(wallet)
+      setSignerMode('privy')
+      setNotice({
+        text: `Privy embedded exec wallet ready (${shortKey(wallet.address)}). Add this address as a treasury admin to co-sign without a browser wallet.`,
+      })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not activate Privy embedded wallet.')
+    } finally {
+      setPrivyProvisioning(false)
+    }
+  }
 
   async function submitInstructions(
     actionLabel: string,
     instructions: TransactionInstruction[],
   ): Promise<string> {
-    if (!publicKey) throw new Error('Connect your Solana wallet first.')
+    if (!activeSignerKey) {
+      throw new Error('Connect a Solana wallet or activate your Privy embedded exec wallet first.')
+    }
     setBusyAction(actionLabel)
     setError(null)
     setNotice(null)
     try {
       const blockhash = await connection.getLatestBlockhash('confirmed')
       const message = new TransactionMessage({
-        payerKey: publicKey,
+        payerKey: activeSignerKey,
         recentBlockhash: blockhash.blockhash,
         instructions,
       }).compileToV0Message()
@@ -215,7 +277,13 @@ export default function TreasuryPage() {
         )
       }
 
-      const signature = await sendTransaction(tx, connection)
+      let signature: string
+      if (usingPrivySigner) {
+        const res = await signAndSendWithPrivyExecWallet(tx)
+        signature = res.signature
+      } else {
+        signature = await sendTransaction(tx, connection)
+      }
       const confirmation = await connection.confirmTransaction(
         { signature, ...blockhash },
         'confirmed',
@@ -239,8 +307,8 @@ export default function TreasuryPage() {
 
   async function handleCreateTreasury(event: FormEvent) {
     event.preventDefault()
-    if (!publicKey) {
-      setError('Connect your Solana wallet to initialize a treasury.')
+    if (!activeSignerKey) {
+      setError('Connect a Solana wallet or activate your Privy embedded exec wallet first.')
       return
     }
     try {
@@ -258,7 +326,7 @@ export default function TreasuryPage() {
       const { instruction } = await buildCreateTreasuryInstruction({
         identifier,
         label: label.trim() || identifier,
-        creator: publicKey,
+        creator: activeSignerKey,
         admins,
         threshold,
       })
@@ -272,13 +340,13 @@ export default function TreasuryPage() {
 
   async function handleDeposit(event: FormEvent) {
     event.preventDefault()
-    if (!publicKey || !treasury) return
+    if (!activeSignerKey || !treasury) return
     try {
       let instructions: TransactionInstruction[]
       if (depositAsset === 'SOL') {
         const lamports = parseDecimalToAtomic(depositAmount, 9)
         const ix = await buildDepositSolInstruction({
-          depositor: publicKey,
+          depositor: activeSignerKey,
           treasuryPda: treasury.address,
           amountLamports: lamports,
         })
@@ -287,9 +355,9 @@ export default function TreasuryPage() {
         const mint = new PublicKey(USDC_MINT)
         const tokenProgramId = await resolveTokenProgramId(mint)
         const amount = parseDecimalToAtomic(depositAmount, USDC_DECIMALS)
-        const depositorAta = await deriveAssociatedTokenAddress(publicKey, mint, tokenProgramId)
+        const depositorAta = await deriveAssociatedTokenAddress(activeSignerKey, mint, tokenProgramId)
         const built = await buildDepositSplInstructions({
-          depositor: publicKey,
+          depositor: activeSignerKey,
           treasuryPda: treasury.address,
           mint,
           depositorTokenAccount: depositorAta,
@@ -309,7 +377,7 @@ export default function TreasuryPage() {
 
   async function handlePropose(event: FormEvent) {
     event.preventDefault()
-    if (!publicKey || !treasury) return
+    if (!activeSignerKey || !treasury) return
     try {
       const destination = new PublicKey(proposalDestination.trim())
       const mint =
@@ -319,7 +387,7 @@ export default function TreasuryPage() {
       const { instruction } =
         proposalKind === 'refund'
           ? await buildProposeRefundInstruction({
-              proposer: publicKey,
+              proposer: activeSignerKey,
               treasuryPda: treasury.address,
               nextProposalId: treasury.proposalCount,
               destination,
@@ -329,7 +397,7 @@ export default function TreasuryPage() {
               memo: proposalMemo.trim() || 'Multisig refund disbursement',
             })
           : await buildProposeWithdrawalInstruction({
-              proposer: publicKey,
+              proposer: activeSignerKey,
               treasuryPda: treasury.address,
               nextProposalId: treasury.proposalCount,
               destination,
@@ -354,10 +422,10 @@ export default function TreasuryPage() {
   }
 
   async function handleApprove(proposal: OnChainWithdrawalProposal) {
-    if (!publicKey || !treasury) return
+    if (!activeSignerKey || !treasury) return
     try {
       const ix = await buildApproveWithdrawalInstruction({
-        admin: publicKey,
+        admin: activeSignerKey,
         treasuryPda: treasury.address,
         proposalPda: proposal.address,
       })
@@ -370,13 +438,13 @@ export default function TreasuryPage() {
   }
 
   async function handleExecute(proposal: OnChainWithdrawalProposal) {
-    if (!publicKey || !treasury) return
+    if (!activeSignerKey || !treasury) return
     try {
       let instructions: TransactionInstruction[]
       if (proposal.mint.equals(NATIVE_SOL_PROPOSAL_MINT)) {
         instructions = [
           await buildExecuteSolWithdrawalInstruction({
-            executor: publicKey,
+            executor: activeSignerKey,
             treasuryPda: treasury.address,
             proposalPda: proposal.address,
             destination: proposal.destination,
@@ -385,7 +453,7 @@ export default function TreasuryPage() {
       } else {
         const tokenProgramId = await resolveTokenProgramId(proposal.mint)
         instructions = await buildExecuteSplWithdrawalInstructions({
-          executor: publicKey,
+          executor: activeSignerKey,
           treasuryPda: treasury.address,
           proposalPda: proposal.address,
           destination: proposal.destination,
@@ -403,10 +471,10 @@ export default function TreasuryPage() {
   }
 
   async function handleCancel(proposal: OnChainWithdrawalProposal) {
-    if (!publicKey || !treasury) return
+    if (!activeSignerKey || !treasury) return
     try {
       const ix = await buildCancelWithdrawalInstruction({
-        admin: publicKey,
+        admin: activeSignerKey,
         treasuryPda: treasury.address,
         proposalPda: proposal.address,
       })
@@ -490,6 +558,72 @@ export default function TreasuryPage() {
             </a>
           )}
         </div>
+      )}
+
+      {privyEnabled && (
+        <section
+          data-testid="privy-exec-signer-card"
+          className="flex flex-wrap items-center justify-between gap-4 rounded-panel border border-primary/15 bg-surface px-5 py-4"
+        >
+          <div className="space-y-1">
+            <p className="text-xs font-semibold uppercase tracking-wide text-primary">
+              Privy Embedded Exec Wallet (No Browser Wallet Required)
+            </p>
+            {privyWallet ? (
+              <p className="font-mono text-xs text-foreground/80">
+                {privyWallet.address}
+                {usingPrivySigner && (
+                  <span className="ml-2 rounded-pill bg-emerald-500/15 px-2 py-0.5 font-sans text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                    Active Signer
+                  </span>
+                )}
+              </p>
+            ) : (
+              <p className="text-xs text-foreground/65">
+                Site execs without Phantom/Solflare can activate a Privy-managed Solana wallet to
+                propose and co-sign withdrawals or refunds with one click.
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {!privyWallet ? (
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={privyProvisioning}
+                onClick={() => void handleProvisionPrivyWallet()}
+              >
+                {privyProvisioning ? 'Activating…' : 'Activate Privy Exec Wallet'}
+              </Button>
+            ) : (
+              <>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(privyWallet.address)
+                    setCopiedPrivyAddr(true)
+                    setTimeout(() => setCopiedPrivyAddr(false), 1800)
+                  }}
+                >
+                  <Copy size={14} />
+                  {copiedPrivyAddr ? 'Copied' : 'Copy Address'}
+                </Button>
+                {publicKey && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() =>
+                      setSignerMode((mode) => (mode === 'privy' ? 'browser' : 'privy'))
+                    }
+                  >
+                    {usingPrivySigner ? 'Switch to Browser Wallet' : 'Use Privy Signer'}
+                  </Button>
+                )}
+              </>
+            )}
+          </div>
+        </section>
       )}
 
       <section className="rounded-panel border border-primary/10 bg-surface p-5 sm:p-6">
@@ -605,7 +739,7 @@ export default function TreasuryPage() {
               />
             </div>
 
-            <Button type="submit" disabled={!publicKey || busyAction !== null}>
+            <Button type="submit" disabled={!activeSignerKey || busyAction !== null}>
               {busyAction ?? 'Create Multi-Admin Treasury'}
             </Button>
           </form>
@@ -662,7 +796,7 @@ export default function TreasuryPage() {
                 <p className="text-xs font-semibold text-foreground/65">Authorized Signers</p>
                 <div className="mt-2 flex flex-wrap gap-2">
                   {treasury.admins.map((admin) => {
-                    const isMe = publicKey?.equals(admin)
+                    const isMe = activeSignerKey?.equals(admin)
                     return (
                       <span
                         key={admin.toBase58()}
@@ -722,7 +856,7 @@ export default function TreasuryPage() {
                 <Button
                   type="submit"
                   className="w-full"
-                  disabled={!publicKey || busyAction !== null}
+                  disabled={!activeSignerKey || busyAction !== null}
                 >
                   {busyAction === 'Depositing funds…' ? busyAction : `Deposit ${depositAsset}`}
                 </Button>
@@ -849,8 +983,8 @@ export default function TreasuryPage() {
                   const decimals = isSol ? 9 : USDC_DECIMALS
                   const symbol = isSol ? 'SOL' : 'USDC'
                   const hasApproved =
-                    publicKey !== null &&
-                    proposal.approvals.some((signer) => signer.equals(publicKey))
+                    activeSignerKey !== null &&
+                    proposal.approvals.some((signer) => signer.equals(activeSignerKey))
                   const thresholdMet = proposal.approvals.length >= treasury.threshold
                   const pending = !proposal.executed && !proposal.cancelled
 

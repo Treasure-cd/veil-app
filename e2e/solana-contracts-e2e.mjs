@@ -11,7 +11,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
 
 const require = createRequire(import.meta.url)
-// Resolve Playwright from the globally installed @playwright/cli bundle or local node_modules.
 function loadPlaywright() {
   for (const candidate of [
     'playwright',
@@ -41,6 +40,14 @@ const FRONTEND_PORT = 5178
 const ADMIN_PORT = 5179
 const TREASURY_SLUG = 'uniuyo-csc-demo'
 const DEMO_INTENT_ID = 'demo-intent-campus'
+
+function resolveTestValidatorBin() {
+  const v422 = path.join(
+    os.homedir(),
+    '.local/share/solana/install/releases/4.2.2/solana-release/bin/solana-test-validator',
+  )
+  return fs.existsSync(v422) ? v422 : 'solana-test-validator'
+}
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -126,9 +133,10 @@ async function run() {
   })
 
   try {
-    console.log('[e2e] Starting local solana-test-validator with veil_checkout & veil_treasury...')
+    const validatorBin = resolveTestValidatorBin()
+    console.log(`[e2e] Starting ${validatorBin} with veil_checkout & veil_treasury...`)
     const validator = spawn(
-      'solana-test-validator',
+      validatorBin,
       [
         '--ledger',
         ledgerDir,
@@ -151,9 +159,8 @@ async function run() {
     const validatorRpc = `http://127.0.0.1:${VALIDATOR_RPC_PORT}`
     await waitForSolanaRpc(validatorRpc)
 
-    // Tiny RPC proxy that forwards everything to solana-test-validator,
-    // except `getGenesisHash` which returns the Devnet genesis hash so
-    // Checkout's cluster-safety check passes against our local validator.
+    // Tiny RPC proxy forwarding everything to solana-test-validator,
+    // rewriting only `getGenesisHash` to Devnet so Checkout's cluster check passes.
     const proxyPort = VALIDATOR_RPC_PORT + 10
     rpcProxy = http.createServer(async (req, res) => {
       res.setHeader('Access-Control-Allow-Origin', '*')
@@ -189,23 +196,27 @@ async function run() {
     await new Promise((resolve) => rpcProxy.listen(proxyPort, '127.0.0.1', resolve))
     const proxyRpcUrl = `http://127.0.0.1:${proxyPort}`
 
-    // Generate & fund E2E actors
+    // Generate & fund E2E actors:
+    // - privyExec: Non-wallet Site Exec backed by Privy Server Wallet API (zero browser wallet!)
+    // - admin2: Ops Admin with Solana browser wallet co-signing from the Admin Portal
+    // - payer: Student paying campus dues via veil_checkout
     const connection = new Connection(validatorRpc, 'confirmed')
-    const admin1 = await Keypair.generate()
+    const privyExec = await Keypair.generate()
     const admin2 = await Keypair.generate()
     const payer = await Keypair.generate()
     const feeWallet = await Keypair.generate()
     const vendorDest = await Keypair.generate()
 
-    console.log('[e2e] Airdropping test SOL to Admin 1, Admin 2, and Payer...')
+    console.log('[e2e] Airdropping test SOL to Privy Exec, Admin 2, and Payer...')
     await Promise.all([
-      airdropAndConfirm(connection, admin1.publicKey, 5_000_000_000),
+      airdropAndConfirm(connection, privyExec.publicKey, 5_000_000_000),
       airdropAndConfirm(connection, admin2.publicKey, 2_000_000_000),
       airdropAndConfirm(connection, payer.publicKey, 5_000_000_000),
     ])
 
-    const walletsByName = { admin1, admin2, payer }
-    let activeWalletName = 'admin1'
+    const walletsByName = { admin2, payer }
+    let activeWalletName = 'payer'
+    let privyWalletProvisioned = false
 
     const sharedEnv = {
       ...process.env,
@@ -246,7 +257,7 @@ async function run() {
     console.log('[e2e] Launching HEADED Chromium with video recording...')
     const browser = await chromium.launch({
       headless: false,
-      slowMo: 180,
+      slowMo: 220,
       args: ['--window-size=1440,900'],
     })
 
@@ -261,7 +272,6 @@ async function run() {
     const page = await context.newPage()
     page.on('pageerror', (err) => console.error('[pageerror]', err.message))
 
-    // Expose real cryptographic signing bridge to the injected Wallet Standard wallet
     await page.exposeFunction('__e2eGetActiveWallet', () => {
       const kp = walletsByName[activeWalletName]
       return {
@@ -275,8 +285,7 @@ async function run() {
       const kp = walletsByName[activeWalletName]
       const tx = VersionedTransaction.deserialize(Uint8Array.from(serializedBytes))
       await tx.sign([kp])
-      const sig = await connection.sendRawTransaction(tx.serialize(), { skipPreflight: false })
-      return sig
+      return connection.sendRawTransaction(tx.serialize(), { skipPreflight: false })
     })
 
     await page.exposeFunction('__e2eSignTransaction', async (serializedBytes) => {
@@ -286,7 +295,7 @@ async function run() {
       return Array.from(tx.serialize())
     })
 
-    // Inject Wallet Standard test wallet before any page script executes
+    // Inject Wallet Standard wallet for browser-wallet scenes (Payer & Admin 2)
     await page.addInitScript(() => {
       const listeners = new Set()
       let accounts = []
@@ -343,7 +352,6 @@ async function run() {
                 const sigBase58 = await window.__e2eSignAndSendTransaction(
                   Array.from(input.transaction),
                 )
-                // Decode base58 signature into 64 bytes
                 const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
                 let bytes = [0]
                 for (const ch of sigBase58) {
@@ -390,11 +398,6 @@ async function run() {
         },
       }
 
-      window.__e2eSwitchWallet = async () => {
-        await refreshAccount()
-        for (const fn of listeners) fn({ accounts })
-      }
-
       const register = ({ register: registerWallet }) => registerWallet(wallet)
       window.addEventListener('wallet-standard:app-ready', (event) => register(event.detail))
       window.dispatchEvent(
@@ -407,7 +410,7 @@ async function run() {
       )
     })
 
-    // Derive the Vault PDA up front so the mocked invoice points directly to the Treasury Vault!
+    // Pre-derive the Treasury & Vault PDAs so the checkout invoice pays straight into the Vault PDA
     const slugHash = crypto.createHash('sha256').update(TREASURY_SLUG).digest()
     const [treasuryPda] = await PublicKey.findProgramAddress(
       [Buffer.from('treasury'), slugHash],
@@ -421,20 +424,84 @@ async function run() {
     let invoiceStatus = 'created'
     let invoiceFundSignature = null
 
-    // Mock only Veil REST API endpoints; all Solana RPC traffic goes LIVE to solana-test-validator!
     await page.route('**/v1/**', async (route) => {
       const url = route.request().url()
       const method = route.request().method()
 
-      if (url.includes('/v1/auth/me')) {
-        const activeAddr = walletsByName[activeWalletName].publicKey.toBase58()
+      // Privy Embedded Exec Wallet endpoints (backed by real local signing + broadcast to validator!)
+      if (url.includes('/v1/multisig/privy/status')) {
         return route.fulfill({
           status: 200,
           contentType: 'application/json',
           body: JSON.stringify({
-            id: `user-${activeWalletName}`,
-            address: activeAddr,
-            hasWallet: true,
+            enabled: true,
+            treasuryProgramId: TREASURY_PROGRAM_ID,
+            network: 'devnet',
+          }),
+        })
+      }
+
+      if (url.includes('/v1/multisig/privy/wallet') && method === 'GET') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            wallet: privyWalletProvisioned
+              ? {
+                  id: 'privy-rec-1',
+                  privyWalletId: 'privy_sol_e2e_1',
+                  address: privyExec.publicKey.toBase58(),
+                  provider: 'privy',
+                }
+              : null,
+          }),
+        })
+      }
+
+      if (url.includes('/v1/multisig/privy/wallet') && method === 'POST') {
+        privyWalletProvisioned = true
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            created: true,
+            wallet: {
+              id: 'privy-rec-1',
+              privyWalletId: 'privy_sol_e2e_1',
+              address: privyExec.publicKey.toBase58(),
+              provider: 'privy',
+            },
+          }),
+        })
+      }
+
+      if (url.includes('/v1/multisig/privy/sign-and-send') && method === 'POST') {
+        const body = route.request().postDataJSON()
+        const raw = Buffer.from(body.transactionBase64, 'base64')
+        const tx = VersionedTransaction.deserialize(new Uint8Array(raw))
+        await tx.sign([privyExec])
+        const signature = await connection.sendRawTransaction(tx.serialize(), {
+          skipPreflight: false,
+        })
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            signature,
+            signerAddress: privyExec.publicKey.toBase58(),
+            provider: 'privy',
+          }),
+        })
+      }
+
+      if (url.includes('/v1/auth/me')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            id: 'user-exec-wa',
+            address: 'whatsapp:+2348012345678',
+            hasWallet: false,
           }),
         })
       }
@@ -503,7 +570,6 @@ async function run() {
         })
       }
 
-      // Admin Portal API mocks
       if (url.includes('/v1/admin/auth/me')) {
         return route.fulfill({
           status: 200,
@@ -511,7 +577,7 @@ async function run() {
           body: JSON.stringify({
             session: { setupOnly: false },
             admin: {
-              id: 'admin-e2e-1',
+              id: 'admin-e2e-2',
               email: 'ops@veil.xyz',
               walletAddress: admin2.publicKey.toBase58(),
               role: 'super_admin',
@@ -554,7 +620,7 @@ async function run() {
           body: JSON.stringify({
             fossapay: { ok: true },
             pajcash: { ok: true },
-            solana: { ok: true, slot: 12345 },
+            solana: { ok: true, slot: 534707850 },
           }),
         })
       }
@@ -573,86 +639,84 @@ async function run() {
       })
     })
 
-    async function selectTestWallet(pageRef) {
-      await pageRef.evaluate(() => {
-        localStorage.setItem('walletName', JSON.stringify('Veil E2E Wallet'))
-      })
-    }
-
-    async function setFrontendSession(walletName) {
-      const address = walletsByName[walletName].publicKey.toBase58()
-      const userId = `user-${walletName}`
+    async function setNonWalletExecSession() {
       await page.evaluate(
-        ({ token, addr, id }) => {
-          localStorage.setItem('walletName', JSON.stringify('Veil E2E Wallet'))
+        ({ token }) => {
+          localStorage.removeItem('walletName')
           localStorage.setItem(
             'veil_session',
             JSON.stringify({
               token,
-              authMethod: 'wallet',
-              user: { id, address: addr, hasWallet: true },
+              authMethod: 'whatsapp',
+              user: {
+                id: 'user-exec-wa',
+                address: 'whatsapp:+2348012345678',
+                hasWallet: false,
+              },
             }),
           )
           localStorage.removeItem('veil-devnet-notice-dismissed')
         },
-        { token: makeUnsignedJwt(userId), addr: address, id: userId },
+        { token: makeUnsignedJwt('user-exec-wa') },
       )
     }
 
     // -----------------------------------------------------------------------
-    // SCENE 1: Frontend /treasury — Create 2-of-2 Departmental Treasury (Admin 1)
+    // SCENE 1: Non-Wallet Site Exec activates Privy Embedded Wallet & creates 2-of-2 Treasury
     // -----------------------------------------------------------------------
-    console.log('[e2e] Scene 1: Opening /treasury as Admin 1...')
-    activeWalletName = 'admin1'
+    console.log('[e2e] Scene 1: Non-wallet Site Exec activates Privy Exec Wallet & initializes Treasury...')
     await page.goto(`http://127.0.0.1:${FRONTEND_PORT}/`, { waitUntil: 'domcontentloaded' })
-    await setFrontendSession('admin1')
-
+    await setNonWalletExecSession()
     await page.goto(`http://127.0.0.1:${FRONTEND_PORT}/treasury`, { waitUntil: 'networkidle' })
     await page.getByTestId('testnet-highlight-banner').waitFor({ state: 'visible', timeout: 15_000 })
-    await page.getByTestId('devnet-notice').waitFor({ state: 'visible', timeout: 10_000 })
-    await sleep(800)
+    await page.getByTestId('privy-exec-signer-card').waitFor({ state: 'visible', timeout: 15_000 })
+    await sleep(1000)
 
-    // Create 2-of-2 treasury with Admin 1 + Admin 2
-    await page.locator('input[placeholder="UNIUYO CSC Executive Treasury"]').fill('UNIUYO CSC Executive Treasury')
+    // Activate Privy Embedded Exec Wallet (no browser wallet extension!)
+    await page.getByRole('button', { name: 'Activate Privy Exec Wallet' }).click()
+    await page.getByText('Active Signer').waitFor({ timeout: 15_000 })
+    await sleep(1000)
+
+    // Create 2-of-2 Departmental Treasury: [Privy Exec Wallet, Admin 2 Wallet]
+    await page
+      .locator('input[placeholder="UNIUYO CSC Executive Treasury"]')
+      .fill('UNIUYO CSC Executive Treasury')
     await page.locator('input[type="number"]').fill('2')
     await page
       .locator('textarea')
-      .fill(`${admin1.publicKey.toBase58()}\n${admin2.publicKey.toBase58()}`)
+      .fill(`${privyExec.publicKey.toBase58()}\n${admin2.publicKey.toBase58()}`)
     await page.getByRole('button', { name: 'Create Multi-Admin Treasury' }).click()
     await page.getByText('Multi-admin treasury created on Solana.').waitFor({ timeout: 20_000 })
     await sleep(1000)
 
-    // Quick Deposit 0.5 SOL into Vault PDA
+    // Deposit 0.5 SOL into Vault PDA using Privy Embedded Exec Wallet
     await page.locator('input[placeholder="0.05"]').fill('0.5')
     await page.getByRole('button', { name: 'Deposit SOL' }).click()
     await page.getByText('Deposited 0.5 SOL into treasury vault.').waitFor({ timeout: 20_000 })
     await sleep(1000)
 
     // -----------------------------------------------------------------------
-    // SCENE 2: On-Chain Checkout into Treasury Vault (/pay/demo-intent-campus, Payer)
+    // SCENE 2: Student Payer settles Checkout via veil_checkout into Treasury Vault PDA
     // -----------------------------------------------------------------------
-    console.log('[e2e] Scene 2: Paying Veil Checkout intent via veil_checkout into Treasury Vault PDA...')
+    console.log('[e2e] Scene 2: Payer settles 1 SOL checkout via veil_checkout into Treasury Vault PDA...')
     activeWalletName = 'payer'
+    await page.evaluate(() => {
+      localStorage.setItem('walletName', JSON.stringify('Veil E2E Wallet'))
+    })
     await page.goto(`http://127.0.0.1:${FRONTEND_PORT}/pay/${DEMO_INTENT_ID}`, {
       waitUntil: 'networkidle',
     })
     await page.getByTestId('testnet-highlight-banner').waitFor({ state: 'visible', timeout: 15_000 })
-    await sleep(800)
+    await sleep(900)
 
-    const connectBtn = page.getByRole('button', { name: /Continue with Veil E2E Wallet/i })
-    if (await connectBtn.isVisible().catch(() => false)) {
-      await connectBtn.click()
+    const connectPayerBtn = page.getByRole('button', { name: /Continue with Veil E2E Wallet/i })
+    if (await connectPayerBtn.isVisible().catch(() => false)) {
+      await connectPayerBtn.click()
       await sleep(600)
     }
 
     const payBtn = page.getByRole('button', { name: /Pay .*SOL now/i }).first()
-    try {
-      await payBtn.waitFor({ state: 'visible', timeout: 15_000 })
-    } catch (e) {
-      const bodyText = await page.locator('body').innerText()
-      console.error('[e2e] Scene 2 visible body text:\n', bodyText)
-      throw e
-    }
+    await payBtn.waitFor({ state: 'visible', timeout: 15_000 })
     await payBtn.click()
 
     await page.getByText('Payment complete').waitFor({ timeout: 25_000 })
@@ -660,14 +724,14 @@ async function run() {
     await sleep(1500)
 
     // -----------------------------------------------------------------------
-    // SCENE 3: Admin Multisig Withdrawal + Refund Proposals (/treasury)
+    // SCENE 3: Non-Wallet Exec (Privy) proposes Multisig Withdrawal AND Multisig Refund
     // -----------------------------------------------------------------------
-    console.log('[e2e] Scene 3: Admin 1 proposes Withdrawal & Refund; Admin 2 co-signs & executes...')
-    activeWalletName = 'admin1'
-    await setFrontendSession('admin1')
+    console.log('[e2e] Scene 3: Privy Exec proposes Multisig Withdrawal & Refund (1/2)...')
+    await setNonWalletExecSession()
     await page.goto(`http://127.0.0.1:${FRONTEND_PORT}/treasury`, { waitUntil: 'networkidle' })
     await page.getByText('1.5').waitFor({ timeout: 15_000 })
-    await sleep(800)
+    await page.getByText('Active Signer').waitFor({ timeout: 15_000 })
+    await sleep(900)
 
     // Propose Withdrawal #0 (0.4 SOL to Vendor)
     await page.getByTestId('proposal-kind-withdrawal').click()
@@ -678,62 +742,28 @@ async function run() {
     await page.locator('input[placeholder*="Lab supplies"]').fill('Semester lab projector')
     await page.getByRole('button', { name: 'Create Withdrawal Proposal' }).click()
     await page.getByText('Withdrawal proposal created').waitFor({ timeout: 20_000 })
-    await sleep(800)
+    await sleep(900)
 
-    // Propose Refund #1 (0.25 SOL back to Payer, referencing DEMO_INTENT_ID)
+    // Propose Refund #1 (0.25 SOL back to Payer, tied to DEMO_INTENT_ID)
     await page.getByTestId('proposal-kind-refund').click()
     await page
       .locator('input[placeholder="Payer refund wallet address"]')
       .fill(payer.publicKey.toBase58())
     await page.locator('input[placeholder="Amount"]').fill('0.25')
-    await page.locator('input[placeholder*="Duplicate dues payment"]').fill('Overpaid campus dues refund')
+    await page
+      .locator('input[placeholder*="Duplicate dues payment"]')
+      .fill('Overpaid campus dues refund')
     await page.locator('input[placeholder*="Payment Intent ID"]').fill(DEMO_INTENT_ID)
     await page.getByRole('button', { name: 'Create Refund Proposal' }).click()
     await page.getByText('Refund proposal created').waitFor({ timeout: 20_000 })
-    await sleep(1000)
-
-    // Switch to Admin 2 to co-sign & execute BOTH proposals!
-    activeWalletName = 'admin2'
-    await setFrontendSession('admin2')
-    await page.reload({ waitUntil: 'networkidle' })
-    await sleep(800)
-
-    // Approve & Execute Proposal #1 (Refund - top of list)
-    await page.getByRole('button', { name: 'Approve' }).first().click()
-    await page.getByText('Approved proposal #1.').waitFor({ timeout: 20_000 })
-    await sleep(600)
-    await page.getByRole('button', { name: 'Execute Payout' }).first().click()
-    await page.getByText('Executed proposal #1.').waitFor({ timeout: 20_000 })
-    await sleep(800)
-
-    // Approve & Execute Proposal #0 (Withdrawal)
-    await page.getByRole('button', { name: 'Approve' }).first().click()
-    await page.getByText('Approved proposal #0.').waitFor({ timeout: 20_000 })
-    await sleep(600)
-    await page.getByRole('button', { name: 'Execute Payout' }).first().click()
-    await page.getByText('Executed proposal #0.').waitFor({ timeout: 20_000 })
     await sleep(1200)
 
-    // Assert exact on-chain balances after both multisig executions!
-    const vaultBal = BigInt(await connection.getBalance(vaultPda, 'confirmed'))
-    const vendorBal = BigInt(await connection.getBalance(vendorDest.publicKey, 'confirmed'))
-    const feeBal = BigInt(await connection.getBalance(feeWallet.publicKey, 'confirmed'))
-    if (vaultBal !== 850_000_000n) {
-      throw new Error(`Expected vault balance 0.85 SOL, got ${vaultBal}`)
-    }
-    if (vendorBal !== 400_000_000n) {
-      throw new Error(`Expected vendor balance 0.4 SOL, got ${vendorBal}`)
-    }
-    if (feeBal !== 20_000_000n) {
-      throw new Error(`Expected fee balance 0.02 SOL, got ${feeBal}`)
-    }
-
     // -----------------------------------------------------------------------
-    // SCENE 4: Admin Portal — Testnet Highlight + On-Chain Multisig Queue
+    // SCENE 4: Admin Portal — Testnet Highlight + Admin 2 Co-Signs & Executes BOTH on-chain!
     // -----------------------------------------------------------------------
-    console.log('[e2e] Scene 4: Verifying Admin Portal Testnet highlight & On-Chain Multisig tab...')
+    console.log('[e2e] Scene 4: Admin Portal On-Chain Multisig — Admin 2 co-signs & executes Refund + Withdrawal...')
+    activeWalletName = 'admin2'
     await page.goto(`http://127.0.0.1:${ADMIN_PORT}/`, { waitUntil: 'domcontentloaded' })
-    await selectTestWallet(page)
     await page.evaluate(
       ({ token, walletAddress }) => {
         localStorage.setItem(
@@ -743,7 +773,7 @@ async function run() {
             refreshToken: token,
             setupOnly: false,
             admin: {
-              id: 'admin-e2e-1',
+              id: 'admin-e2e-2',
               email: 'ops@veil.xyz',
               walletAddress,
               role: 'super_admin',
@@ -752,25 +782,62 @@ async function run() {
           }),
         )
       },
-      { token: makeUnsignedJwt('admin-e2e-1'), walletAddress: admin2.publicKey.toBase58() },
+      { token: makeUnsignedJwt('admin-e2e-2'), walletAddress: admin2.publicKey.toBase58() },
     )
     await page.reload({ waitUntil: 'networkidle' })
     await page.getByTestId('admin-testnet-banner').waitFor({ state: 'visible', timeout: 15_000 })
-    await sleep(800)
+    await sleep(900)
 
     await page.getByRole('tab', { name: 'On-Chain Multisig' }).click()
     await page.getByText('UNIUYO CSC Executive Treasury').waitFor({ timeout: 15_000 })
+    await page.getByText('1.5 SOL').waitFor({ timeout: 15_000 })
+    await sleep(800)
+
+    // Connect Admin 2 wallet right inside the Admin Portal UI
+    await page.getByRole('button', { name: /Select Wallet/i }).click()
+    await page.getByRole('button', { name: /Veil E2E Wallet/i }).click()
+    await sleep(500)
+    const triggerBtn = page.locator('button.wallet-adapter-button-trigger').first()
+    const triggerText = (await triggerBtn.innerText().catch(() => '')).trim()
+    if (/connect/i.test(triggerText)) {
+      await triggerBtn.click()
+    }
+    await page.getByRole('button', { name: 'Co-Sign Approve' }).first().waitFor({ timeout: 15_000 })
+    await sleep(800)
+
+    // Co-Sign Approve & Execute Refund (#1 - top of queue)
+    await page.getByRole('button', { name: 'Co-Sign Approve' }).first().click()
+    await page.getByText('Approved #1.').waitFor({ timeout: 20_000 })
+    await sleep(700)
+    await page.getByRole('button', { name: 'Execute Refund' }).first().click()
+    await page.getByText('Executed #1.').waitFor({ timeout: 20_000 })
+    await sleep(900)
+
+    // Co-Sign Approve & Execute Withdrawal (#0)
+    await page.getByRole('button', { name: 'Co-Sign Approve' }).first().click()
+    await page.getByText('Approved #0.').waitFor({ timeout: 20_000 })
+    await sleep(700)
+    await page.getByRole('button', { name: 'Execute Withdrawal' }).first().click()
+    await page.getByText('Executed #0.').waitFor({ timeout: 20_000 })
     await page.getByText('0.85 SOL').waitFor({ timeout: 15_000 })
-    await page.getByText('Overpaid campus dues refund').waitFor({ timeout: 15_000 })
-    await page.getByText('Semester lab projector').waitFor({ timeout: 15_000 })
-    await sleep(2000)
+    await sleep(2200)
+
+    // Verify exact final on-chain balances
+    const vaultBal = BigInt(await connection.getBalance(vaultPda, 'confirmed'))
+    const vendorBal = BigInt(await connection.getBalance(vendorDest.publicKey, 'confirmed'))
+    const feeBal = BigInt(await connection.getBalance(feeWallet.publicKey, 'confirmed'))
+    if (vaultBal !== 850_000_000n) throw new Error(`Expected vault 0.85 SOL, got ${vaultBal}`)
+    if (vendorBal !== 400_000_000n) throw new Error(`Expected vendor 0.4 SOL, got ${vendorBal}`)
+    if (feeBal !== 20_000_000n) throw new Error(`Expected fee 0.02 SOL, got ${feeBal}`)
 
     const videoPath = await page.video()?.path()
     await context.close()
     await browser.close()
 
     if (videoPath && fs.existsSync(videoPath)) {
-      const mp4Out = path.join(ROOT, 'solana-contracts-e2e.mp4')
+      const mp4Dir = path.join(ROOT, 'videos', 'e2e')
+      fs.mkdirSync(mp4Dir, { recursive: true })
+      const mp4Out = path.join(mp4Dir, 'solana-contracts-e2e.mp4')
       console.log(`[e2e] Converting recorded video to ${mp4Out}...`)
       await new Promise((resolve, reject) => {
         const ff = spawn(
@@ -794,7 +861,7 @@ async function run() {
         )
       })
       fs.rmSync(videoDir, { recursive: true, force: true })
-      console.log(`[e2e] SUCCESS! Video saved to ${mp4Out}`)
+      console.log(`[e2e] SUCCESS! Full walkthrough video saved to ${mp4Out}`)
     }
   } finally {
     cleanup()

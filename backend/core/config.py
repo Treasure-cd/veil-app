@@ -128,6 +128,10 @@ class Settings(BaseSettings):
     TELLER_RETENTION_DAYS: int = Field(default=1, ge=1)
     TELLER_OCR_ENABLED: bool = Field(default=True)
     TELLER_TESSERACT_CMD: str | None = Field(default=None)
+    PRIVY_APP_ID: str | None = Field(default=None)
+    PRIVY_APP_SECRET: str | None = Field(default=None)
+    PRIVY_API_BASE_URL: str = Field(default="https://api.privy.io/v1")
+    VEIL_TREASURY_PROGRAM_ID: str | None = Field(default=None)
 
     @field_validator("WHATSAPP_PAYMENT_METHODS", mode="before")
     @classmethod
